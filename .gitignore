@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+third_party/
+outputs/
+data_processed/
+.ipynb_checkpoints/
+*.safetensors
+outputs_dev/
+kaggle/build/
+outputs_kaggle/
+configs/*.local.yaml

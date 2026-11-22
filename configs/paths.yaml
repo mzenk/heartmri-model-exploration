@@ -1,0 +1,4 @@
+acdc_root: ~/Datasets/acdc
+mnms_root: ~/Datasets/MnMs2020_new
+mnms_meta: ~/Datasets/MnMs2020_new/211230_M&Ms_Dataset_information_diagnosis_opendataset.csv
+output_dir: outputs
