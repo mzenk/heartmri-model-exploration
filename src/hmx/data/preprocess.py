@@ -32,7 +32,12 @@ def resample_to_model_spacing(frame: sitk.Image, is_label: bool = False) -> sitk
 
 def normalise(frame: sitk.Image) -> sitk.Image:
     """Percentile clip + rescale to [0,1], then quantise to uint8 like CineMA's saved preprocessed data."""
-    img = clip_and_normalise_intensity_3d(sitk.Cast(frame, sitk.sitkFloat32), intensity_range=None)
+    img = sitk.Cast(frame, sitk.sitkFloat32)
+    # CineMA's default clip range (0.95 / 99.5 percentiles), computed here as plain floats: with numpy>=2,
+    # np.percentile returns np.float32, which SimpleITK's Clamp rejects.
+    arr = sitk.GetArrayFromImage(img)
+    rng = (float(np.percentile(arr, 0.95)), float(np.percentile(arr, 99.5)))
+    img = clip_and_normalise_intensity_3d(img, intensity_range=rng)
     img = sitk.Cast(sitk.RescaleIntensity(img, 0, 255), sitk.sitkUInt8)
     return sitk.Cast(img, sitk.sitkFloat32) / 255.0
 

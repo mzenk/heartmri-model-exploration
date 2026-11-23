@@ -143,6 +143,7 @@ def main() -> None:
     ]
     print(f"{len(cases)} cases x {len(jobs)} jobs on {segs[0].device}", flush=True)
     t_start = time.time()
+    n_err = 0
     for k, (_, row) in enumerate(tqdm(cases.iterrows(), total=len(cases), mininterval=30)):
         todo = [j for j in jobs if not j.done(row)]
         if not todo:
@@ -156,6 +157,9 @@ def main() -> None:
             with (out / "records" / f"errors__{shard_tag}.jsonl").open("a") as f:
                 f.write(json.dumps({"case_id": row.case_id, "error": repr(e)}) + "\n")
             print(f"ERROR {row.case_id}: {e!r}", flush=True)
+            n_err += 1
+            if n_err == k + 1 >= 5:  # systematic failure (environment / code), not a bad case: stop early
+                raise RuntimeError(f"first {n_err} cases all failed; last error: {e!r}") from e
         if k % 20 == 0:
             print(f"[{k + 1}/{len(cases)}] {time.time() - t_start:.0f}s elapsed", flush=True)
     print("done", flush=True)
