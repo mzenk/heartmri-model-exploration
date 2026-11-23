@@ -56,13 +56,16 @@ import pandas as pd
 inp = Path("/kaggle/input")
 meta = sorted(inp.glob("**/edes_metadata.csv"))
 assert meta, list(inp.glob("*/*"))
-files = {p.name: p for p in inp.glob("**/*.nii.gz")}
-print(f"found {len(files)} nii.gz files; sample: {list(files.values())[:2]}", flush=True)
+# Kaggle also decompresses uploaded .nii.gz to .nii, so match on the name without .gz.
+files = {p.name.removesuffix(".gz"): p for p in inp.glob("**/*.nii*")}
+print(f"found {len(files)} nifti files; sample: {list(files.values())[:2]}", flush=True)
 df = pd.read_csv(meta[0])
 for col in ("image_rel", "gt_rel"):
-    df[col] = df[col].map(lambda r: str(files[Path(r).name]) if Path(r).name in files else None)
+    df[col] = df[col].map(lambda r: str(files.get(Path(r).name.removesuffix(".gz"))) if
+                          Path(r).name.removesuffix(".gz") in files else None)
 missing = df.image_rel.isna() | df.gt_rel.isna()
 print(f"{(~missing).sum()} cases resolved, {missing.sum()} missing", flush=True)
+assert not missing.any(), "dataset files missing -- aborting instead of running on a partial set"
 edes_root = CODE / "edes"; edes_root.mkdir(exist_ok=True)
 df[~missing].to_csv(edes_root / "edes_metadata.csv", index=False)  # absolute paths: root / abs == abs
 cfg = CODE / "paths_kaggle.yaml"
