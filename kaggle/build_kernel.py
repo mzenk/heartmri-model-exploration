@@ -46,7 +46,7 @@ def sh(cmd):
 # cinema and hmx pin versions that clash with Kaggle's preinstalled stack (e.g. numpy 1.26); install both
 # without deps and add the runtime dependencies unpinned.
 sh("pip install -q --no-deps git+https://github.com/mathpluscode/CineMA")
-sh(f"pip install -q --no-deps git+{REPO}@{COMMIT}")
+sh(f"pip install -q --no-deps --ignore-requires-python git+{REPO}@{COMMIT}")  # Kaggle runs py3.13
 sh("pip install -q monai timm einops safetensors SimpleITK nibabel omegaconf hydra-core wandb pydicom "
    "scikit-image huggingface_hub pyyaml")
 
