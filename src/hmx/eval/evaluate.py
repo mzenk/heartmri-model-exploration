@@ -3,7 +3,10 @@
   <out>/results/metrics.parquet   one row per model x crop x case x phase x structure (+ case metadata, stats)
   <out>/results/clinical.parquet  one row per model x crop x case: EDV/ESV/EF (LV, RV), LV mass, pred vs GT
 
-Usage: python -m hmx.eval.evaluate --out outputs [--workers 4]
+Raw per-(model, crop) results are cached in <out>/results/cache/ and recomputed only when that model's
+predictions are newer than its cache file (or with --force).
+
+Usage: python -m hmx.eval.evaluate --out outputs [--workers 4] [--force]
 """
 
 from __future__ import annotations
@@ -63,26 +66,51 @@ def main() -> None:
     ap.add_argument("--out", default="outputs")
     ap.add_argument("--paths", default=None)
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--force", action="store_true", help="recompute all metrics, ignoring the cache")
     args = ap.parse_args()
     out = Path(args.out)
 
     idx = index_all(load_paths(Path(args.paths)) if args.paths else None).set_index("case_id", drop=False)
-    # collect available predictions per case
-    tasks: dict[str, list] = {}
+    cache = out / "results" / "cache"
+    cache.mkdir(parents=True, exist_ok=True)
+
+    # group prediction dirs by (model, crop); skip groups whose cache is newer than all their predictions
+    groups: dict[tuple[str, str], list[Path]] = {}
     for pdir in sorted((out / "predictions").glob("*/*/*")):
-        model, crop, dataset = pdir.parts[-3:]
-        for f in pdir.glob("*_es.nii.gz"):
+        groups.setdefault(tuple(pdir.parts[-3:-1]), []).append(pdir)
+    tasks: dict[str, list] = {}
+    stale = []
+    for (model, crop), pdirs in groups.items():
+        files = [f for d in pdirs for f in d.glob("*_es.nii.gz")]
+        cm = cache / f"{model}__{crop}__metrics.parquet"
+        if not args.force and cm.exists() and cm.stat().st_mtime > max(f.stat().st_mtime for f in files):
+            continue
+        stale.append((model, crop))
+        for f in files:
             pid = f.name.removesuffix("_es.nii.gz")
-            tasks.setdefault(f"{dataset}/{pid}", []).append((model, crop, pdir))
+            tasks.setdefault(f"{f.parent.name}/{pid}", []).append((model, crop, f.parent))
+    print(f"evaluating {stale or 'nothing'} ({len(tasks)} cases); cached: "
+          f"{sorted(set(groups) - set(stale))}", flush=True)
     work = [(idx.loc[cid].to_dict(), preds) for cid, preds in tasks.items()]
     rows, clin = [], []
-    with ProcessPoolExecutor(args.workers) as ex:
-        for r, c in tqdm(ex.map(eval_case, work, chunksize=2), total=len(work)):
-            rows += r
-            clin += c
+    if work:
+        with ProcessPoolExecutor(args.workers) as ex:
+            for r, c in tqdm(ex.map(eval_case, work, chunksize=2), total=len(work)):
+                rows += r
+                clin += c
+    new_m, new_c = pd.DataFrame(rows), pd.DataFrame(clin)
+    for model, crop in stale:
+        pd.DataFrame(new_m[(new_m.model == model) & (new_m.crop == crop)]).to_parquet(
+            cache / f"{model}__{crop}__metrics.parquet", index=False)
+        pd.DataFrame(new_c[(new_c.model == model) & (new_c.crop == crop)]).to_parquet(
+            cache / f"{model}__{crop}__clinical.parquet", index=False)
+    keys = [f"{m}__{c}" for m, c in groups]
+    raw_m = pd.concat([pd.read_parquet(cache / f"{k}__metrics.parquet") for k in keys], ignore_index=True)
+    raw_c = pd.concat([pd.read_parquet(cache / f"{k}__clinical.parquet") for k in keys], ignore_index=True)
+
     meta = idx[META_COLS].reset_index(drop=True)
-    metrics = pd.DataFrame(rows).merge(meta, on="case_id", how="left")
-    clinical = pd.DataFrame(clin).merge(meta, on="case_id", how="left")
+    metrics = raw_m.merge(meta, on="case_id", how="left")
+    clinical = raw_c.merge(meta, on="case_id", how="left")
 
     # attach per-phase uncertainty stats from inference records
     recs = [json.loads(line) for p in (out / "records").glob("*__shard*.jsonl") for line in p.open()]
@@ -92,7 +120,6 @@ def main() -> None:
         metrics = metrics.merge(rec[["model", "crop", "case_id", "phase", *stat_cols]],
                                 on=["model", "crop", "case_id", "phase"], how="left")
     res = out / "results"
-    res.mkdir(parents=True, exist_ok=True)
     metrics.to_parquet(res / "metrics.parquet", index=False)
     clinical.to_parquet(res / "clinical.parquet", index=False)
     print(metrics.groupby(["model", "crop", "dataset", "structure"])["dice"].mean().unstack().round(3))
