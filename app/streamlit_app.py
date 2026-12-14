@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import argparse
 import io
+import re
 from pathlib import Path
 
 import imageio.v2 as imageio
 import numpy as np
 import pandas as pd
 import streamlit as st
+from slice_viewer import Panel, png_data_url, slice_viewer  # app/ is on sys.path under `streamlit run`
 
 from hmx.data.datasets import index_all, load_gt, read_nifti_grid
 
@@ -72,6 +74,23 @@ def pred_path(out: Path, model: str, crop: str, case_id: str, kind: str) -> str:
     return str(out / "predictions" / model / crop / dataset / f"{pid}_{kind}.nii.gz")
 
 
+CROP_PREFERENCE = ["gt-bf", "gt", "full"]  # most relevant first; other crops rank after these
+
+
+def default_models(preds: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """One (model, crop) per base model (name without `_s<seed>`): preferred crop first, then the lowest seed."""
+
+    def rank(mc: tuple[str, str]) -> tuple[int, int]:
+        seed = re.search(r"_s(\d+)$", mc[0])
+        crop = CROP_PREFERENCE.index(mc[1]) if mc[1] in CROP_PREFERENCE else len(CROP_PREFERENCE)
+        return crop, int(seed.group(1)) if seed else 0
+
+    best: dict[str, tuple[str, str]] = {}
+    for mc in sorted(preds, key=rank):
+        best.setdefault(re.sub(r"_s\d+$", "", mc[0]), mc)
+    return sorted(best.values())
+
+
 # ---------------------------------------------------------------------------------------------- rendering
 def window(img2d: np.ndarray, lo: float, hi: float) -> np.ndarray:
     x = np.clip((img2d - lo) / max(hi - lo, 1e-6), 0, 1)
@@ -100,6 +119,58 @@ def error_map(gray: np.ndarray, pred: np.ndarray, gt: np.ndarray) -> np.ndarray:
     rgb[fn] = (230, 60, 60)  # missed / wrong class at GT location
     rgb[fp & (gt == 0)] = (60, 140, 230)  # false positive on background
     return rgb.astype(np.uint8).transpose(1, 0, 2)
+
+
+def slice_dice(pred: np.ndarray, gt: np.ndarray) -> str:
+    """Per-structure Dice of one 2D slice ('–' where the structure is absent in both)."""
+    parts = []
+    for v in (3, 2, 1):  # LV, MYO, RV
+        p, g = pred == v, gt == v
+        denom = p.sum() + g.sum()
+        parts.append(f"{NAMES[v]} {2 * (p & g).sum() / denom:.2f}" if denom else f"{NAMES[v]} –")
+    return "slice: " + " · ".join(parts)
+
+
+@st.cache_data(max_entries=16, show_spinner=False)
+def render_panels(out: str, case_id: str, t: int, shown: tuple[tuple[str, str], ...], alpha: float,
+                  contour: bool, show_err: bool) -> list[Panel]:
+    """All slices of frame t for Image, GT and each model, as PNG data URLs (captions without metrics)."""
+    row = load_index().loc[case_id]
+    img = load_image(row.image_path)
+    gt = load_gt_arrays(case_id)
+    n_z = img.shape[2]
+    ed, es = int(row.ed_index), int(row.es_index)
+    phase_key = "ed" if t == ed else "es" if t == es else None
+    grays = []
+    for z in range(n_z):  # window per slice over all frames, as before
+        lo, hi = np.percentile(img[..., z, :], [1, 99.5])
+        grays.append(window(img[..., z, t], lo, hi))
+    gt_lab = gt[phase_key] if phase_key else None
+
+    def panel(title: str, imgs: list[np.ndarray], scaps: list[str] | None = None) -> Panel:
+        return {"title": title, "images": [png_data_url(x) for x in imgs], "slice_captions": scaps, "caption": ""}
+
+    panels = [panel("Image", [overlay(g, None, 0) for g in grays])]
+    if gt_lab is None:
+        panels.append(panel("GT: n/a for this frame", [overlay(g, None, 0) for g in grays]))
+    else:
+        panels.append(panel("GT", [overlay(g, gt_lab[..., z], alpha, contour) for z, g in enumerate(grays)]))
+    for m, c in shown:
+        title = f"{m} [{c}]"
+        lab = load_label(pred_path(Path(out), m, c, case_id, phase_key)) if phase_key else None
+        if lab is None:  # fall back to the cine prediction
+            cine = load_label(pred_path(Path(out), m, c, case_id, "cine"))
+            lab = cine[..., t] if cine is not None else None
+        if lab is None:
+            panels.append(panel(f"{title}: n/a for this frame", [overlay(g, None, 0) for g in grays]))
+            continue
+        scaps = [slice_dice(lab[..., z], gt_lab[..., z]) for z in range(n_z)] if gt_lab is not None else None
+        if show_err and gt_lab is not None:
+            imgs = [error_map(g, lab[..., z], gt_lab[..., z]) for z, g in enumerate(grays)]
+            panels.append(panel(f"{title} errors", imgs, scaps))
+        else:
+            panels.append(panel(title, [overlay(g, lab[..., z], alpha, contour) for z, g in enumerate(grays)], scaps))
+    return panels
 
 
 def to_gif(frames: list[np.ndarray], fps: int) -> bytes:
@@ -133,7 +204,8 @@ def main() -> None:
 
     sb.header("Models")
     labels = [f"{m} [{c}]" for m, c in preds]
-    shown = sb.multiselect("Show predictions of", labels, default=labels[:2])
+    default = [f"{m} [{c}]" for m, c in default_models(preds)]
+    shown = sb.multiselect("Show predictions of", labels, default=default)
     shown = [preds[labels.index(s)] for s in shown]
 
     # ---------------- case table with performance
@@ -142,7 +214,7 @@ def main() -> None:
     if not metrics.empty and shown:
         rank_model = st.selectbox("Rank by model", [f"{m} [{c}]" for m, c in shown])
         m_name, m_crop = shown[[f"{m} [{c}]" for m, c in shown].index(rank_model)]
-        c1, c2, c3 = st.columns(3)
+        c1, c2, c3, c4, c5 = st.columns([2, 2, 2, 1, 1], vertical_alignment="bottom")
         structure = c1.selectbox("Structure", ["mean", "LV", "MYO", "RV"])
         phase = c2.selectbox("Phase", ["both", "ed", "es"])
         metric = c3.selectbox("Metric", ["dice", "hd95"])
@@ -158,65 +230,52 @@ def main() -> None:
             table = table.join(unc, on="case_id")
         table = table.sort_values(metric, ascending=(metric == "dice"), na_position="last")
         vals = table[metric].dropna()
-        if len(vals) and vals.min() < vals.max():  # a slider needs min < max (fails with a single case)
-            rng = st.slider(f"{metric} range", float(table[metric].min()), float(table[metric].max()),
-                            (float(table[metric].min()), float(table[metric].max())))
-            table = table[table[metric].isna() | table[metric].between(*rng)]
+        if len(vals):  # defaults: full range of the current values (rounded outwards); NaN rows stay visible
+            digits, step = (3, 0.01) if metric == "dice" else (1, 1.0)
+            vmin = float(np.floor(vals.min() * 10**digits) / 10**digits)
+            vmax = float(np.ceil(vals.max() * 10**digits) / 10**digits)
+            fmt, rk = f"%.{digits}f", f"{metric}_{vmin}_{vmax}"  # new defaults whenever the value range changes
+            lo = c4.number_input(f"{metric} min", value=vmin, step=step, format=fmt, key=f"rng_lo_{rk}")
+            hi = c5.number_input(f"{metric} max", value=vmax, step=step, format=fmt, key=f"rng_hi_{rk}")
+            table = table[table[metric].isna() | table[metric].between(lo, hi)]
     st.dataframe(table, hide_index=True, width="stretch", height=260)
     if table.empty:
         return
     case_id = st.selectbox("Case", table.case_id.tolist())
-    row = idx.loc[case_id]
+    viewer(out, case_id, tuple(shown), metrics)
 
-    # ---------------- viewer
+
+@st.fragment
+def viewer(out: Path, case_id: str, shown: tuple[tuple[str, str], ...], metrics: pd.DataFrame) -> None:
+    """Slice viewer + cine playback; a fragment, so syncing the scrolled slice reruns only this part."""
+    row = load_index().loc[case_id]
     img = load_image(row.image_path)
-    gt = load_gt_arrays(case_id)
     n_z, n_t = img.shape[2], img.shape[3]
     ed, es = int(row.ed_index), int(row.es_index)
     st.subheader(f"{case_id} — {row.pathology}, vendor {row.vendor}, ED={ed} ES={es}, {n_t} frames, {n_z} slices")
 
-    c1, c2, c3, c4 = st.columns([2, 2, 1, 1])
-    z = c1.slider("Slice", 0, n_z - 1, n_z // 2)
+    c2, c3, c4 = st.columns([4, 1, 1])
     t_mode = c2.radio("Frame", ["ED", "ES", "any"], horizontal=True)
     t = ed if t_mode == "ED" else es if t_mode == "ES" else c2.slider("t", 0, n_t - 1, ed)
     alpha = c3.slider("Opacity", 0.0, 1.0, 0.45)
     contour = c4.checkbox("Contours")
     show_err = c4.checkbox("Error map")
-    lo, hi = np.percentile(img[..., z, :], [1, 99.5])
 
     phase_key = "ed" if t == ed else "es" if t == es else None
-    panels = [("Image", None), ("GT", gt[phase_key] if phase_key else None)]
-    for m, c in shown:
-        lab = None
-        if phase_key:
-            lab = load_label(pred_path(out, m, c, case_id, phase_key))
-        if lab is None:  # fall back to the cine prediction
-            cine = load_label(pred_path(out, m, c, case_id, "cine"))
-            lab = cine[..., t] if cine is not None else None
-        panels.append((f"{m} [{c}]", lab))
-
-    cols = st.columns(len(panels))
-    gray = window(img[..., z, t], lo, hi)
-    for col, (title, lab) in zip(cols, panels, strict=True):
-        if lab is None and title not in ("Image",):
-            col.caption(f"{title}: n/a for this frame")
-            col.image(overlay(gray, None, 0), width="stretch")
-            continue
-        if show_err and title not in ("Image", "GT") and phase_key:
-            col.image(error_map(gray, lab[..., z], gt[phase_key][..., z]), caption=f"{title} errors",
-                      width="stretch")
-        else:
-            col.image(overlay(gray, None if lab is None else lab[..., z], alpha, contour), caption=title,
-                      width="stretch")
-        if not metrics.empty and phase_key and title not in ("Image", "GT"):
-            m, c = title.split(" [")
-            r = metrics[(metrics.model == m) & (metrics.crop == c.rstrip("]")) & (metrics.case_id == case_id)
+    panels = [p.copy() for p in render_panels(str(out), case_id, t, shown, alpha, contour, show_err)]
+    if not metrics.empty and phase_key:  # case-level metrics below each model panel
+        for p, (m, c) in zip(panels[2:], shown, strict=True):
+            r = metrics[(metrics.model == m) & (metrics.crop == c) & (metrics.case_id == case_id)
                         & (metrics.phase == phase_key)]
-            if len(r):
-                col.caption(" · ".join(f"{s.structure} {s.dice:.3f}" for s in r.itertuples()))
+            p["caption"] = "case: " + " · ".join(f"{s.structure} {s.dice:.3f}" for s in r.itertuples()) if len(r) else ""
+    z = slice_viewer(panels, n_z=n_z, key=f"slices_{case_id}")
 
     # ---------------- cine playback
-    with st.expander("Cine playback (current slice)", expanded=False):
+    cine_box = st.expander("Cine playback (current slice)", expanded=False, key="cine_open", on_change="rerun")
+    if not cine_box.open:  # only build the GIF while the expander is open
+        return
+    with cine_box:
+        lo, hi = np.percentile(img[..., z, :], [1, 99.5])
         src = st.selectbox("Overlay", ["none"] + [f"{m} [{c}]" for m, c in shown])
         fps = st.slider("fps", 2, 30, 12)
         cine = None
