@@ -12,6 +12,7 @@ Lightweight experiments on the cardiac cine-MRI foundation model [CineMA](https:
 ```bash
 uv sync                    # Python 3.11, CPU PyTorch, cinema from GitHub
 uv run pytest -q tests     # needs the datasets, see configs/paths.yaml
+uv run pre-commit install  # ruff lint + format and basic hygiene checks on every commit
 ```
 
 Datasets (not included): [ACDC](https://www.creatis.insa-lyon.fr/Challenge/acdc/) and [M&Ms](https://www.ub.edu/mnms/). Set their locations in `configs/paths.yaml`.

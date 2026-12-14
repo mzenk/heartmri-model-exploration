@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
-import SimpleITK as sitk  # noqa: N813
+import SimpleITK as sitk
 import torch
 from cinema import LV_LABEL, RV_LABEL, ConvUNetR
 from monai.inferers import sliding_window_inference
@@ -13,13 +13,13 @@ from monai.inferers import sliding_window_inference
 from hmx.data.preprocess import (
     MODEL_XY,
     MODEL_Z,
+    array_to_image,
     label_center_phys,
     labels_to_native,
+    normalise,
     probs_to_native,
     resample_to_model_spacing,
-    normalise,
     to_model_space,
-    array_to_image,
 )
 
 HF_REPO = "mathpluscode/CineMA"
@@ -90,7 +90,7 @@ class CinemaSegmenter:
             return self.model({"sax": x})["sax"].float()
 
     def _prep(self, arr: np.ndarray) -> torch.Tensor:
-        """(x, y, z<=16) in [0,1] -> (1, 1, x, y, 16) padded at the end, min-max rescaled like ScaleIntensityd."""
+        """(x, y, z<=16) in [0,1] -> (1, 1, x, y, 16), padded at the end, min-max scaled (ScaleIntensityd)."""
         a = arr - arr.min()
         a = a / max(a.max(), 1e-8)
         pad_z = MODEL_Z - a.shape[2]
@@ -109,7 +109,11 @@ class CinemaSegmenter:
         if px or py:
             x = torch.nn.functional.pad(x, (0, 0, 0, py, 0, px))
         logits = sliding_window_inference(
-            x, roi_size=(MODEL_XY, MODEL_XY, MODEL_Z), sw_batch_size=2, predictor=self._forward, overlap=0.25,
+            x,
+            roi_size=(MODEL_XY, MODEL_XY, MODEL_Z),
+            sw_batch_size=2,
+            predictor=self._forward,
+            overlap=0.25,
             mode="gaussian",
         )
         lab = torch.argmax(logits, 1)[0, : arr.shape[0], : arr.shape[1], :n_z].cpu().numpy().astype(np.uint8)
@@ -212,7 +216,7 @@ def select_lv_center(
     if n == 0:
         return None
     sp = lab_img.GetSpacing()
-    radius = [max(int(round(rv_radius_mm / sp[0])), 1), max(int(round(rv_radius_mm / sp[1])), 1), 0]
+    radius = [max(round(rv_radius_mm / sp[0]), 1), max(round(rv_radius_mm / sp[1]), 1), 0]
     best, best_score = None, (-1, -1)
     cc_arr = sitk.GetArrayFromImage(cc)
     for k in range(1, n + 1):

@@ -1,6 +1,6 @@
 """Cine MRI explorer: browse cases by subgroup / performance, view cine + segmentations, compare models.
 
-  uv run streamlit run app/streamlit_app.py -- --out outputs
+uv run streamlit run app/streamlit_app.py -- --out outputs
 """
 
 from __future__ import annotations
@@ -43,14 +43,14 @@ def load_metrics(out: str) -> pd.DataFrame:
 
 @st.cache_data(max_entries=4)
 def load_image(path: str) -> np.ndarray:
-    import SimpleITK as sitk  # noqa: N813
+    import SimpleITK as sitk
 
     return np.transpose(sitk.GetArrayFromImage(read_nifti_grid(path)))  # (x, y, z, t)
 
 
 @st.cache_data(max_entries=8)
 def load_label(path: str) -> np.ndarray | None:
-    import SimpleITK as sitk  # noqa: N813
+    import SimpleITK as sitk
 
     if not Path(path).exists():
         return None
@@ -59,7 +59,7 @@ def load_label(path: str) -> np.ndarray | None:
 
 @st.cache_data(max_entries=4)
 def load_gt_arrays(case_id: str) -> dict[str, np.ndarray]:
-    import SimpleITK as sitk  # noqa: N813
+    import SimpleITK as sitk
 
     row = load_index().loc[case_id]
     return {k: np.transpose(sitk.GetArrayFromImage(v)) for k, v in load_gt(row).items()}
@@ -78,7 +78,7 @@ CROP_PREFERENCE = ["gt-bf", "gt", "full"]  # most relevant first; other crops ra
 
 
 def default_models(preds: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """One (model, crop) per base model (name without `_s<seed>`): preferred crop first, then the lowest seed."""
+    """One (model, crop) per base model (name without `_s<seed>`): preferred crop, then lowest seed."""
 
     def rank(mc: tuple[str, str]) -> tuple[int, int]:
         seed = re.search(r"_s(\d+)$", mc[0])
@@ -132,8 +132,15 @@ def slice_dice(pred: np.ndarray, gt: np.ndarray) -> str:
 
 
 @st.cache_data(max_entries=16, show_spinner=False)
-def render_panels(out: str, case_id: str, t: int, shown: tuple[tuple[str, str], ...], alpha: float,
-                  contour: bool, show_err: bool) -> list[Panel]:
+def render_panels(
+    out: str,
+    case_id: str,
+    t: int,
+    shown: tuple[tuple[str, str], ...],
+    alpha: float,
+    contour: bool,
+    show_err: bool,
+) -> list[Panel]:
     """All slices of frame t for Image, GT and each model, as PNG data URLs (captions without metrics)."""
     row = load_index().loc[case_id]
     img = load_image(row.image_path)
@@ -148,7 +155,12 @@ def render_panels(out: str, case_id: str, t: int, shown: tuple[tuple[str, str], 
     gt_lab = gt[phase_key] if phase_key else None
 
     def panel(title: str, imgs: list[np.ndarray], scaps: list[str] | None = None) -> Panel:
-        return {"title": title, "images": [png_data_url(x) for x in imgs], "slice_captions": scaps, "caption": ""}
+        return {
+            "title": title,
+            "images": [png_data_url(x) for x in imgs],
+            "slice_captions": scaps,
+            "caption": "",
+        }
 
     panels = [panel("Image", [overlay(g, None, 0) for g in grays])]
     if gt_lab is None:
@@ -169,7 +181,9 @@ def render_panels(out: str, case_id: str, t: int, shown: tuple[tuple[str, str], 
             imgs = [error_map(g, lab[..., z], gt_lab[..., z]) for z, g in enumerate(grays)]
             panels.append(panel(f"{title} errors", imgs, scaps))
         else:
-            panels.append(panel(title, [overlay(g, lab[..., z], alpha, contour) for z, g in enumerate(grays)], scaps))
+            panels.append(
+                panel(title, [overlay(g, lab[..., z], alpha, contour) for z, g in enumerate(grays)], scaps)
+            )
     return panels
 
 
@@ -224,7 +238,11 @@ def main() -> None:
         if structure != "mean":
             mm = mm[mm.structure == structure]
         per_case = mm.groupby("case_id")[metric].mean().rename(metric)
-        unc = mm.groupby("case_id")["entropy_mean_fg"].mean().rename("entropy_fg") if "entropy_mean_fg" in mm else None
+        unc = (
+            mm.groupby("case_id")["entropy_mean_fg"].mean().rename("entropy_fg")
+            if "entropy_mean_fg" in mm
+            else None
+        )
         table = table.join(per_case, on="case_id")
         if unc is not None:
             table = table.join(unc, on="case_id")
@@ -234,7 +252,10 @@ def main() -> None:
             digits, step = (3, 0.01) if metric == "dice" else (1, 1.0)
             vmin = float(np.floor(vals.min() * 10**digits) / 10**digits)
             vmax = float(np.ceil(vals.max() * 10**digits) / 10**digits)
-            fmt, rk = f"%.{digits}f", f"{metric}_{vmin}_{vmax}"  # new defaults whenever the value range changes
+            fmt, rk = (
+                f"%.{digits}f",
+                f"{metric}_{vmin}_{vmax}",
+            )  # new defaults whenever the value range changes
             lo = c4.number_input(f"{metric} min", value=vmin, step=step, format=fmt, key=f"rng_lo_{rk}")
             hi = c5.number_input(f"{metric} max", value=vmax, step=step, format=fmt, key=f"rng_hi_{rk}")
             table = table[table[metric].isna() | table[metric].between(lo, hi)]
@@ -252,7 +273,9 @@ def viewer(out: Path, case_id: str, shown: tuple[tuple[str, str], ...], metrics:
     img = load_image(row.image_path)
     n_z, n_t = img.shape[2], img.shape[3]
     ed, es = int(row.ed_index), int(row.es_index)
-    st.subheader(f"{case_id} — {row.pathology}, vendor {row.vendor}, ED={ed} ES={es}, {n_t} frames, {n_z} slices")
+    st.subheader(
+        f"{case_id} — {row.pathology}, vendor {row.vendor}, ED={ed} ES={es}, {n_t} frames, {n_z} slices"
+    )
 
     c2, c3, c4 = st.columns([4, 1, 1])
     t_mode = c2.radio("Frame", ["ED", "ES", "any"], horizontal=True)
@@ -265,13 +288,21 @@ def viewer(out: Path, case_id: str, shown: tuple[tuple[str, str], ...], metrics:
     panels = [p.copy() for p in render_panels(str(out), case_id, t, shown, alpha, contour, show_err)]
     if not metrics.empty and phase_key:  # case-level metrics below each model panel
         for p, (m, c) in zip(panels[2:], shown, strict=True):
-            r = metrics[(metrics.model == m) & (metrics.crop == c) & (metrics.case_id == case_id)
-                        & (metrics.phase == phase_key)]
-            p["caption"] = "case: " + " · ".join(f"{s.structure} {s.dice:.3f}" for s in r.itertuples()) if len(r) else ""
+            r = metrics[
+                (metrics.model == m)
+                & (metrics.crop == c)
+                & (metrics.case_id == case_id)
+                & (metrics.phase == phase_key)
+            ]
+            p["caption"] = (
+                "case: " + " · ".join(f"{s.structure} {s.dice:.3f}" for s in r.itertuples()) if len(r) else ""
+            )
     z = slice_viewer(panels, n_z=n_z, key=f"slices_{case_id}")
 
     # ---------------- cine playback
-    cine_box = st.expander("Cine playback (current slice)", expanded=False, key="cine_open", on_change="rerun")
+    cine_box = st.expander(
+        "Cine playback (current slice)", expanded=False, key="cine_open", on_change="rerun"
+    )
     if not cine_box.open:  # only build the GIF while the expander is open
         return
     with cine_box:

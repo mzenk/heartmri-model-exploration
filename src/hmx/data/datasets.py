@@ -12,7 +12,7 @@ from pathlib import Path
 import nibabel as nib
 import numpy as np
 import pandas as pd
-import SimpleITK as sitk  # noqa: N813
+import SimpleITK as sitk
 import yaml
 from cinema.data.acdc import ACDC_LABEL_MAP
 from cinema.data.mnms import MNMS_LABEL_MAP
@@ -114,9 +114,9 @@ def index_mnms(root: Path, meta_csv: Path) -> pd.DataFrame:
     meta["ed_gt_path"] = meta.apply(_path, axis=1, suffix="sa_gt")  # 4D label, ED/ES frames filled
     meta["es_gt_path"] = meta["ed_gt_path"]
     meta["complete"] = meta.apply(
-        lambda r: r["image_path"] is not None
-        and Path(r["image_path"]).exists()
-        and Path(r["ed_gt_path"]).exists(),
+        lambda r: (
+            r["image_path"] is not None and Path(r["image_path"]).exists() and Path(r["ed_gt_path"]).exists()
+        ),
         axis=1,
     )
     return meta
@@ -172,7 +172,7 @@ def _relabel(label: sitk.Image, label_map: dict[int, int]) -> sitk.Image:
 
 
 def read_nifti_grid(path: str | Path, dtype=np.float32) -> sitk.Image:
-    """Read a NIfTI file as a sitk image on its voxel grid: header zooms as spacing, zero origin, identity direction.
+    """Read a NIfTI file as a sitk image on its voxel grid (header zooms as spacing, zero origin, identity).
 
     Some M&Ms headers have non-orthonormal direction cosines that ITK refuses to read. All our processing
     (resampling, cropping, metrics) only needs voxel spacing, and image and label are loaded the same way, so
@@ -199,7 +199,10 @@ def load_gt(row: pd.Series | dict) -> dict[str, sitk.Image]:
         lab = read_nifti_grid(row["ed_gt_path"], np.uint8)
         return {"ed": lab[:, :, :, 0], "es": lab[:, :, :, 1]}
     if row["dataset"] == "acdc":
-        return {ph: _relabel(read_nifti_grid(row[f"{ph}_gt_path"], np.uint8), ACDC_LABEL_MAP) for ph in ("ed", "es")}
+        return {
+            ph: _relabel(read_nifti_grid(row[f"{ph}_gt_path"], np.uint8), ACDC_LABEL_MAP)
+            for ph in ("ed", "es")
+        }
     lab4d = read_nifti_grid(row["ed_gt_path"], np.uint8)
     return {ph: _relabel(lab4d[:, :, :, int(row[f"{ph}_index"])], MNMS_LABEL_MAP) for ph in ("ed", "es")}
 

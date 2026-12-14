@@ -23,8 +23,20 @@ from tqdm import tqdm
 from hmx.data.datasets import index_all, load_gt, load_paths, read_nifti_grid
 from hmx.eval.metrics import MYO_DENSITY, ejection_fraction, slice_position_dice, structure_metrics
 
-META_COLS = ["case_id", "dataset", "pid", "split", "pathology", "vendor", "vendor_name", "centre", "age", "sex",
-             "height", "weight"]
+META_COLS = [
+    "case_id",
+    "dataset",
+    "pid",
+    "split",
+    "pathology",
+    "vendor",
+    "vendor_name",
+    "centre",
+    "age",
+    "sex",
+    "height",
+    "weight",
+]
 
 
 def _model_seed(model: str) -> tuple[str, int | None]:
@@ -89,8 +101,10 @@ def main() -> None:
         for f in files:
             pid = f.name.removesuffix("_es.nii.gz")
             tasks.setdefault(f"{f.parent.name}/{pid}", []).append((model, crop, f.parent))
-    print(f"evaluating {stale or 'nothing'} ({len(tasks)} cases); cached: "
-          f"{sorted(set(groups) - set(stale))}", flush=True)
+    print(
+        f"evaluating {stale or 'nothing'} ({len(tasks)} cases); cached: {sorted(set(groups) - set(stale))}",
+        flush=True,
+    )
     work = [(idx.loc[cid].to_dict(), preds) for cid, preds in tasks.items()]
     rows, clin = [], []
     if work:
@@ -101,9 +115,11 @@ def main() -> None:
     new_m, new_c = pd.DataFrame(rows), pd.DataFrame(clin)
     for model, crop in stale:
         pd.DataFrame(new_m[(new_m.model == model) & (new_m.crop == crop)]).to_parquet(
-            cache / f"{model}__{crop}__metrics.parquet", index=False)
+            cache / f"{model}__{crop}__metrics.parquet", index=False
+        )
         pd.DataFrame(new_c[(new_c.model == model) & (new_c.crop == crop)]).to_parquet(
-            cache / f"{model}__{crop}__clinical.parquet", index=False)
+            cache / f"{model}__{crop}__clinical.parquet", index=False
+        )
     keys = [f"{m}__{c}" for m, c in groups]
     raw_m = pd.concat([pd.read_parquet(cache / f"{k}__metrics.parquet") for k in keys], ignore_index=True)
     raw_c = pd.concat([pd.read_parquet(cache / f"{k}__clinical.parquet") for k in keys], ignore_index=True)
@@ -117,8 +133,11 @@ def main() -> None:
     if recs:
         rec = pd.DataFrame(recs).drop_duplicates(["model", "crop", "case_id", "phase"], keep="last")
         stat_cols = [c for c in rec.columns if c.startswith(("entropy", "soft_hard"))]
-        metrics = metrics.merge(rec[["model", "crop", "case_id", "phase", *stat_cols]],
-                                on=["model", "crop", "case_id", "phase"], how="left")
+        metrics = metrics.merge(
+            rec[["model", "crop", "case_id", "phase", *stat_cols]],
+            on=["model", "crop", "case_id", "phase"],
+            how="left",
+        )
     res = out / "results"
     metrics.to_parquet(res / "metrics.parquet", index=False)
     clinical.to_parquet(res / "clinical.parquet", index=False)

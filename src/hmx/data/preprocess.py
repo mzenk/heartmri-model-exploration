@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-import SimpleITK as sitk  # noqa: N813
+import SimpleITK as sitk
 from cinema import LV_LABEL
 from cinema.data.sitk import clip_and_normalise_intensity_3d, resample_spacing_3d
 
@@ -51,7 +51,9 @@ def _crop_bounds_1d(center: float, length: int, target: int) -> tuple[int, int]:
     return lower, length - target - lower
 
 
-def crop_xy(image: sitk.Image, center_phys: tuple[float, float, float] | None, target: int = MODEL_XY) -> sitk.Image:
+def crop_xy(
+    image: sitk.Image, center_phys: tuple[float, float, float] | None, target: int = MODEL_XY
+) -> sitk.Image:
     """Crop xy to `target` around a physical point (None = image centre), then pad (at the end) if smaller."""
     size = image.GetSize()
     if center_phys is None:

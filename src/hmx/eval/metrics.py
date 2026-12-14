@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
-import SimpleITK as sitk  # noqa: N813
+import SimpleITK as sitk
 from cinema import LV_LABEL, MYO_LABEL, RV_LABEL
 
 STRUCTURES = {"RV": RV_LABEL, "MYO": MYO_LABEL, "LV": LV_LABEL}

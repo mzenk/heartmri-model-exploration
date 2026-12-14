@@ -1,6 +1,6 @@
 """Export a compact ED/ES-only copy of ACDC test + all labelled M&Ms (for upload to Kaggle).
 
-Layout: <out>/<piece>/<dataset>__<pid>_{img,gt}.nii.gz  with 4D arrays (x, y, z, 2): frame 0 = ED, frame 1 = ES.
+Layout: <out>/<piece>/<dataset>__<pid>_{img,gt}.nii.gz with 4D arrays (x, y, z, 2): frame 0 = ED, 1 = ES.
 Labels are converted to the CineMA convention (RV=1, MYO=2, LV=3). Original header/affine are kept.
 <out>/edes_metadata.csv holds all case metadata (+ original ED/ES frame indices) and relative paths.
 """
@@ -56,8 +56,13 @@ def main() -> None:
         hdr.set_data_dtype(np.uint8)
         nib.save(nib.Nifti1Image(gt, img.affine, hdr), str(args.out / f"{stem}_gt.nii.gz"))
         meta = {k: v for k, v in r.items() if not k.endswith("_path") and k != "complete"}
-        meta.update(orig_ed_index=r.ed_index, orig_es_index=r.es_index, orig_n_frames=img.shape[3],
-                    image_rel=f"{stem}_img.nii.gz", gt_rel=f"{stem}_gt.nii.gz")
+        meta.update(
+            orig_ed_index=r.ed_index,
+            orig_es_index=r.es_index,
+            orig_n_frames=img.shape[3],
+            image_rel=f"{stem}_img.nii.gz",
+            gt_rel=f"{stem}_gt.nii.gz",
+        )
         rows.append(meta)
     import pandas as pd
 

@@ -3,7 +3,7 @@ import pytest
 import SimpleITK as sitk
 
 from hmx.data.datasets import index_all, load_case
-from hmx.data.preprocess import labels_to_native, to_model_space, label_center_phys
+from hmx.data.preprocess import label_center_phys, labels_to_native, to_model_space
 from hmx.eval.metrics import structure_metrics
 
 
@@ -27,7 +27,7 @@ def test_load_and_labels(index, dataset):
         g = np.transpose(sitk.GetArrayFromImage(case.gt[ph]))
         assert set(np.unique(g)) <= {0, 1, 2, 3}
         assert g.shape == case.frame(0).GetSize()
-    # canonical convention: LV (3) is enclosed by MYO (2); RV (1) is the largest blood pool at ED in most cases,
+    # canonical convention: LV (3) is enclosed by MYO (2); RV (1) is the largest blood pool at ED mostly,
     # and LV must be larger at ED than ES
     lv_ed = (np.transpose(sitk.GetArrayFromImage(case.gt["ed"])) == 3).sum()
     lv_es = (np.transpose(sitk.GetArrayFromImage(case.gt["es"])) == 3).sum()

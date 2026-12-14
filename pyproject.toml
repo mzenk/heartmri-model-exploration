@@ -18,7 +18,12 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest", "ruff", "ipykernel"]
+dev = [
+    "pytest",
+    "ruff",
+    "ipykernel",
+    "pre-commit>=4.7.0",
+]
 
 [tool.uv.sources]
 torch = { index = "pytorch-cpu" }
@@ -41,3 +46,9 @@ allow-direct-references = true
 
 [tool.ruff]
 line-length = 110
+extend-exclude = ["third_party", "kaggle/build"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "RUF"]
+# ×, — and µ are used on purpose in docstrings/comments/labels
+ignore = ["RUF001", "RUF002", "RUF003"]

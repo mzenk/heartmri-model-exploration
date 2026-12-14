@@ -30,7 +30,9 @@ print(f"model load {time.time() - t0:.1f}s")
 
 res, times = [], {"load": 0.0, "pass1": 0.0, "pass2": 0.0}
 for _, r in rows.iterrows():
-    t = time.time(); case = load_case(r); times["load"] += time.time() - t
+    t = time.time()
+    case = load_case(r)
+    times["load"] += time.time() - t
     for ph in ("ed", "es"):
         frame = case.frame(case.ed_index if ph == "ed" else case.es_index)
         gt = case.gt[ph]
@@ -52,4 +54,7 @@ if args.dataset == "mnms":
     if len(low):
         print("low dice:\n", low[["pid", "vendor", "phase", "crop", "structure", "dice"]])
 n_vol = len(rows) * 2
-print({k: round(v / n_vol, 2) for k, v in times.items()}, "s per volume (pass2 counted for both crop modes -> /2)")
+print(
+    {k: round(v / n_vol, 2) for k, v in times.items()},
+    "s per volume (pass2 counted for both crop modes -> /2)",
+)

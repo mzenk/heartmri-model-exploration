@@ -15,7 +15,7 @@ APEX_DIR_RAS = np.array([-1.0, 1.0, -1.0]) / np.sqrt(3)  # base -> apex in RAS+ 
 
 
 def slices_run_toward_apex(affine: np.ndarray) -> bool | None:
-    """True if increasing slice index moves towards the apex (base first); None if the header is uninformative.
+    """True if increasing slice index moves towards the apex (base first); None if header is uninformative.
 
     ACDC headers carry no patient orientation (axis-aligned affine), so they return None.
     """
