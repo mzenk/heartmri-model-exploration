@@ -3,7 +3,7 @@
 CineMA was finetuned on ACDC, whose volumes are stored base first, and is sensitive to the slice order:
 on apex-first M&Ms volumes it is markedly worse (see the report). The heart's long axis points from the base
 towards the patient's left, anterior and inferior, so the sign of the slice direction projected onto that
-direction tells the stored order. On M&Ms this agrees with the GT-derived order in 345/345 cases.
+direction tells the stored order. On M&Ms this agrees with the GT-derived order in 320/320 labelled cases.
 """
 
 from __future__ import annotations

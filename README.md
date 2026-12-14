@@ -7,6 +7,8 @@ Lightweight experiments on the cardiac cine-MRI foundation model [CineMA](https:
 - **Failure detection:** do embedding distance, seed disagreement or predictive entropy flag poor segmentations?
 - **Explorer app:** a Streamlit app to browse studies by subgroup or performance, view cine frames with GT and predicted overlays, and compare models.
 
+Plan, decisions, status and findings so far: [PLAN.md](PLAN.md). Deferred ideas: [BACKLOG.md](BACKLOG.md).
+
 ## Setup
 
 ```bash
