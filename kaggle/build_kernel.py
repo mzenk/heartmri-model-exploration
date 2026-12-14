@@ -110,8 +110,11 @@ sh("pip install -q git+https://github.com/MIC-DKFZ/nnUNet.git@nnunetv1")
 sh(f"wget -q -O {NN}/Task027_ACDC.zip 'https://zenodo.org/records/4003545/files/Task027_ACDC.zip?download=1'")
 sh(f"nnUNet_install_pretrained_model_from_zip {NN}/Task027_ACDC.zip && rm {NN}/Task027_ACDC.zip")
 
-from hmx.data.datasets import index_all, load_paths, read_nifti_grid
-opts = dict(a.split("=", 1) for a in ARGS)  # e.g. datasets=acdc,mnms limit=0 tta=1
+import SimpleITK as sitk
+from hmx.data.datasets import index_all, load_gt, load_paths
+from hmx.data.preprocess import gt_crop_window_xy
+opts = dict(a.split("=", 1) for a in ARGS)  # e.g. datasets=acdc,mnms limit=0 tta=1 crop=full|gt
+CROP = opts.get("crop", "full")  # gt: CineMA's 192 mm in-plane window around the GT LV at ED (pasted back)
 idx = index_all(load_paths(cfg))
 idx = idx[idx.complete & idx.dataset.isin(opts.get("datasets", "acdc,mnms").split(","))]
 idx = idx[~((idx.dataset == "acdc") & (idx.split == "train"))]
@@ -124,11 +127,14 @@ for _, r in idx.iterrows():
     img = nib.load(r.image_path)
     arr = np.asanyarray(img.dataobj)
     zooms = img.header.get_zooms()[:3]
+    win = (slice(None), slice(None))
+    if CROP == "gt":
+        win = gt_crop_window_xy(np.transpose(sitk.GetArrayFromImage(load_gt(r)["ed"])), zooms)
     for ph in ("ed", "es"):
         name = f"{r.dataset}__{r.pid}__{ph}"
         frame = arr[..., int(r[f"{ph}_index"])].astype(np.float32)
-        nib.save(nib.Nifti1Image(frame, np.diag([*zooms, 1.0])), str(NN / "in" / f"{name}_0000.nii.gz"))
-        names[name] = (r.dataset, r.pid, ph, img.affine)
+        nib.save(nib.Nifti1Image(frame[win], np.diag([*zooms, 1.0])), str(NN / "in" / f"{name}_0000.nii.gz"))
+        names[name] = (r.dataset, r.pid, ph, img.affine, frame.shape, win)
 print(f"{len(names)} volumes prepared", flush=True)
 
 tta = "" if int(opts.get("tta", 1)) else "--disable_tta"
@@ -139,13 +145,14 @@ sh(f"nnUNet_ensemble -f {NN}/out_2d {NN}/out_3d -o {NN}/out_ens -pp {pp} --npz")
 
 # copy to the hmx layout (ACDC label order == CineMA convention: RV=1, MYO=2, LV=3) + uncertainty stats
 rec_dir = WORK / "outputs" / "records"; rec_dir.mkdir(parents=True, exist_ok=True)
-with (rec_dir / "nnunet_acdc__full__shard0of1.jsonl").open("w") as f:
-    for name, (dataset, pid, ph, affine) in names.items():
-        lab = np.asanyarray(nib.load(str(NN / "out_ens" / f"{name}.nii.gz")).dataobj).astype(np.uint8)
-        dst = WORK / "outputs" / "predictions" / "nnunet_acdc" / "full" / dataset / f"{pid}_{ph}.nii.gz"
+with (rec_dir / f"nnunet_acdc__{CROP}__shard0of1.jsonl").open("w") as f:
+    for name, (dataset, pid, ph, affine, shape, win) in names.items():
+        lab = np.zeros(shape, np.uint8)  # paste the (possibly cropped) prediction back into the full grid
+        lab[win] = np.asanyarray(nib.load(str(NN / "out_ens" / f"{name}.nii.gz")).dataobj).astype(np.uint8)
+        dst = WORK / "outputs" / "predictions" / "nnunet_acdc" / CROP / dataset / f"{pid}_{ph}.nii.gz"
         dst.parent.mkdir(parents=True, exist_ok=True)
         nib.save(nib.Nifti1Image(lab, affine), str(dst))
-        rec = dict(model="nnunet_acdc", crop="full", case_id=f"{dataset}/{pid}", dataset=dataset, pid=pid, phase=ph)
+        rec = dict(model="nnunet_acdc", crop=CROP, case_id=f"{dataset}/{pid}", dataset=dataset, pid=pid, phase=ph)
         npz = NN / "out_ens" / f"{name}.npz"
         if npz.exists():
             p = np.load(npz)["softmax"].astype(np.float32)  # (C, z, y, x)

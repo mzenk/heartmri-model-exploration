@@ -113,3 +113,24 @@ def probs_to_native(probs: np.ndarray, reference: sitk.Image, native: sitk.Image
         r = sitk.Resample(ch, native, sitk.Transform(), sitk.sitkLinear, default, sitk.sitkFloat32)
         out.append(np.transpose(sitk.GetArrayFromImage(r)))
     return np.stack(out).astype(np.float32)
+
+
+def gt_crop_window_xy(
+    gt_ed: np.ndarray, zooms: tuple[float, ...], size_mm: float = MODEL_XY * MODEL_SPACING[0]
+) -> tuple[slice, slice]:
+    """In-plane window of `size_mm` centred on the GT LV bounding box at ED, in native voxels (x, y).
+
+    The same window CineMA's "gt" crop uses, for running other models (nnU-Net) on CineMA's field of view.
+    `gt_ed` is an (x, y, z) label array; the window is clipped to the image (no padding).
+    """
+    lv = np.argwhere(gt_ed == LV_LABEL)
+    out = []
+    for ax in (0, 1):
+        n = gt_ed.shape[ax]
+        if not len(lv):
+            out.append(slice(0, n))
+            continue
+        center = (lv[:, ax].min() + lv[:, ax].max()) / 2
+        half = size_mm / zooms[ax] / 2
+        out.append(slice(max(int(np.floor(center - half)), 0), min(int(np.ceil(center + half)), n)))
+    return out[0], out[1]

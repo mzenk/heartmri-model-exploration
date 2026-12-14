@@ -13,6 +13,9 @@ Outputs under --out:
 Crop modes: "gt" = CineMA's protocol (crop centred on the GT LV at ED; uses label information!),
 "iter" = GT-free iterative re-centring. See hmx.models.cinema.
 
+--orient header: volumes whose header says they are stored apex first are flipped to base first (CineMA's
+training order) before inference, and the predictions are flipped back. Outputs are tagged "<crop>-bf".
+
 Example:
   python -m hmx.eval.run_inference --models cinema_acdc cinema_mnms --seeds 0 1 2 \
       --datasets acdc mnms --crops gt --cine --out outputs
@@ -32,6 +35,7 @@ import torch
 from tqdm import tqdm
 
 from hmx.data.datasets import index_all, load_case, load_paths, save_label_nifti
+from hmx.data.orientation import flip_slices, needs_flip
 from hmx.models.cinema import CinemaSegmenter
 
 
@@ -56,16 +60,19 @@ def select_cases(args) -> pd.DataFrame:
 class Job:
     """Output bookkeeping for one (model, crop) pair."""
 
-    def __init__(self, seg: CinemaSegmenter, crop: str, out: Path, shard_tag: str, cine: bool):
-        self.seg, self.crop, self.out, self.cine = seg, crop, out, cine
-        self.rec_path = out / "records" / f"{seg.name}__{crop}__{shard_tag}.jsonl"
+    def __init__(
+        self, seg: CinemaSegmenter, crop: str, out: Path, shard_tag: str, cine: bool, orient: str = "asis"
+    ):
+        self.seg, self.crop, self.out, self.cine, self.orient = seg, crop, out, cine, orient
+        self.tag = crop if orient == "asis" else f"{crop}-bf"  # output crop tag
+        self.rec_path = out / "records" / f"{seg.name}__{self.tag}__{shard_tag}.jsonl"
         self.rec_path.parent.mkdir(parents=True, exist_ok=True)
 
     def pred_dir(self, row) -> Path:
-        return self.out / "predictions" / self.seg.name / self.crop / row.dataset
+        return self.out / "predictions" / self.seg.name / self.tag / row.dataset
 
     def emb_path(self, row) -> Path:
-        return self.out / "embeddings" / f"{self.seg.name}__{self.crop}" / f"{row.dataset}_{row.pid}.npz"
+        return self.out / "embeddings" / f"{self.seg.name}__{self.tag}" / f"{row.dataset}_{row.pid}.npz"
 
     def done(self, row) -> bool:
         ok = self.emb_path(row).exists() and (self.pred_dir(row) / f"{row.pid}_es.nii.gz").exists()
@@ -73,20 +80,24 @@ class Job:
 
     def run(self, row, case, frames_all: list[sitk.Image] | None, batch_size: int) -> None:
         t0 = time.time()
-        frames = {"ed": case.frame(case.ed_index), "es": case.frame(case.es_index)}
+        flip = self.orient == "header" and needs_flip(case.affine)
+        fz = flip_slices if flip else (lambda img: img)
+        frames = {"ed": fz(case.frame(case.ed_index)), "es": fz(case.frame(case.es_index))}
+        gt_ed = case.gt.get("ed")
         # one crop centre per study, determined at ED (as in CineMA preprocessing)
-        center = self.seg.crop_center(frames["ed"], self.crop, case.gt.get("ed"))
+        center = self.seg.crop_center(frames["ed"], self.crop, None if gt_ed is None else fz(gt_ed))
         t_center = time.time() - t0
         preds = dict(zip(("ed", "es"), self.seg.predict_many(list(frames.values()), center), strict=True))
         pdir = self.pred_dir(row)
         emb, recs = {}, []
         for ph, p in preds.items():
-            save_label_nifti(to_arr(p.label), case.affine, pdir / f"{row.pid}_{ph}.nii.gz")
+            save_label_nifti(to_arr(fz(p.label)), case.affine, pdir / f"{row.pid}_{ph}.nii.gz")
             emb[ph] = p.embedding
             recs.append(
                 {
                     "model": self.seg.name,
-                    "crop": self.crop,
+                    "crop": self.tag,
+                    "flipped": flip,
                     "case_id": row.case_id,
                     "dataset": row.dataset,
                     "pid": row.pid,
@@ -97,9 +108,11 @@ class Job:
                 }
             )
         if self.cine and frames_all is not None:
-            cine = self.seg.predict_many(frames_all, center, batch_size=batch_size)
+            cine = self.seg.predict_many([fz(f) for f in frames_all], center, batch_size=batch_size)
             save_label_nifti(
-                np.stack([to_arr(p.label) for p in cine], axis=-1), case.affine, pdir / f"{row.pid}_cine.nii.gz"
+                np.stack([to_arr(fz(p.label)) for p in cine], axis=-1),
+                case.affine,
+                pdir / f"{row.pid}_cine.nii.gz",
             )
             emb["cine"] = np.stack([p.embedding for p in cine])
             for r in recs:
@@ -121,6 +134,12 @@ def main() -> None:
     ap.add_argument("--splits", nargs="*", default=None)
     ap.add_argument("--include-acdc-train", action="store_true")
     ap.add_argument("--crops", nargs="+", default=["gt"], choices=["gt", "iter", "2pass", "center"])
+    ap.add_argument(
+        "--orient",
+        choices=["asis", "header"],
+        default="asis",
+        help="header: flip apex-first volumes to base first (outputs tagged <crop>-bf)",
+    )
     ap.add_argument("--cine", action="store_true", help="also segment every frame (only for --cine-crop)")
     ap.add_argument("--cine-crop", default="gt")
     ap.add_argument("--batch-size", type=int, default=8)
@@ -136,10 +155,14 @@ def main() -> None:
     out = Path(args.out)
     shard_tag = "shard" + args.shard.replace("/", "of")
     segs = [
-        CinemaSegmenter(m.removeprefix("cinema_"), seed=s, device=args.device) for m in args.models for s in args.seeds
+        CinemaSegmenter(m.removeprefix("cinema_"), seed=s, device=args.device)
+        for m in args.models
+        for s in args.seeds
     ]
     jobs = [
-        Job(seg, crop, out, shard_tag, cine=args.cine and crop == args.cine_crop) for seg in segs for crop in args.crops
+        Job(seg, crop, out, shard_tag, cine=args.cine and crop == args.cine_crop, orient=args.orient)
+        for seg in segs
+        for crop in args.crops
     ]
     print(f"{len(cases)} cases x {len(jobs)} jobs on {segs[0].device}", flush=True)
     t_start = time.time()
