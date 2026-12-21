@@ -25,6 +25,15 @@ def hd95(pred: np.ndarray, gt: np.ndarray, spacing: tuple[float, ...]) -> float:
         return float("nan")
     from scipy import ndimage
 
+    # Crop to the bounding box of pred | gt plus a 1-voxel margin. Exact: all surface voxels (and so all
+    # nearest surface points) lie inside it, and the margin keeps the erosion identical. ~10-30x faster on
+    # large fields of view, where the heart is a small part of the image.
+    nz = np.argwhere(pred | gt)
+    lo = np.maximum(nz.min(0) - 1, 0)
+    hi = np.minimum(nz.max(0) + 2, pred.shape)
+    box = tuple(slice(a, b) for a, b in zip(lo, hi, strict=True))
+    pred, gt = pred[box], gt[box]
+
     def surf(m):
         return m & ~ndimage.binary_erosion(m)
 
