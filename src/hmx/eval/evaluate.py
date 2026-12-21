@@ -21,7 +21,7 @@ import pandas as pd
 from tqdm import tqdm
 
 from hmx.data.datasets import index_all, load_gt, load_paths, read_nifti_grid
-from hmx.eval.metrics import MYO_DENSITY, ejection_fraction, slice_position_dice, structure_metrics
+from hmx.eval.metrics import MYO_DENSITY, ejection_fraction, structure_metrics
 
 META_COLS = [
     "case_id",
@@ -59,8 +59,7 @@ def eval_case(task: tuple[dict, list[tuple[str, str, Path]]]) -> tuple[list[dict
             pred = read_nifti_grid(pdir / f"{row['pid']}_{ph}.nii.gz", np.uint8)
             pred.CopyInformation(gt[ph])
             for m in structure_metrics(pred, gt[ph]):
-                pos = slice_position_dice(pred, gt[ph], {"RV": 1, "MYO": 2, "LV": 3}[m["structure"]])
-                rows.append({**key, "phase": ph, **m, **{f"dice_{k}": v for k, v in pos.items()}})
+                rows.append({**key, "phase": ph, **m})
                 vols[(m["structure"], ph)] = (m["vol_pred_ml"], m["vol_gt_ml"])
         c = dict(key)
         for src, i in (("pred", 0), ("gt", 1)):
@@ -122,6 +121,8 @@ def main() -> None:
         )
     keys = [f"{m}__{c}" for m, c in groups]
     raw_m = pd.concat([pd.read_parquet(cache / f"{k}__metrics.parquet") for k in keys], ignore_index=True)
+    # storage-order slice-position columns from older caches (replaced by hmx.eval.slices)
+    raw_m = raw_m.drop(columns=[c for c in raw_m.columns if c.startswith("dice_end_") or c == "dice_mid"])
     raw_c = pd.concat([pd.read_parquet(cache / f"{k}__clinical.parquet") for k in keys], ignore_index=True)
 
     meta = idx[META_COLS].reset_index(drop=True)

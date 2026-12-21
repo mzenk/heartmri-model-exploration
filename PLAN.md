@@ -60,8 +60,7 @@ Labels use the CineMA/ACDC convention RV=1, MYO=2, LV=3 (M&Ms is relabelled at l
   (`python -m hmx.eval.slices`, ~1.5 min). Both cache per model and crop.
 - App: filters, ranking by model/structure/phase/metric, mouse-wheel slice browsing, error maps, overlays.
 
-Note: the `dice_end_lo/mid/hi` columns in `metrics.parquet` split the GT slices in *storage* order, so they
-mix apex and base across cases. Use `slices.parquet` for anything position-related.
+Slice-position analyses use `slices.parquet` (apex/base-aware).
 
 ## Findings so far
 

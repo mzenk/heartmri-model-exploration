@@ -67,22 +67,5 @@ def structure_metrics(pred: sitk.Image, gt: sitk.Image) -> list[dict]:
     return rows
 
 
-def slice_position_dice(pred: sitk.Image, gt: sitk.Image, label: int) -> dict[str, float]:
-    """Dice split into base / mid / apex thirds of the GT-covered slices (z sorted as stored).
-
-    Slice ordering (base->apex vs apex->base) is not standardised across datasets, so the ends are reported as
-    `end_lo` / `end_hi` plus `mid`; the analysis decides which end is basal via LV area.
-    """
-    p, g = _arr(pred) == label, _arr(gt) == label
-    zs = np.where(g.any(axis=(0, 1)))[0]
-    if len(zs) < 3:
-        return {}
-    thirds = np.array_split(zs, 3)
-    out = {}
-    for key, z in zip(("end_lo", "mid", "end_hi"), thirds, strict=True):
-        out[key] = dice(p[..., z], g[..., z])
-    return out
-
-
 def ejection_fraction(edv: float, esv: float) -> float:
     return float("nan") if edv <= 0 else 100.0 * (edv - esv) / edv
