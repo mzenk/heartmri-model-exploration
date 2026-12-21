@@ -237,16 +237,9 @@ def section_subgroups(cm: pd.DataFrame) -> str:
     out += ["<details><summary>Table</summary>\n\n", md_table(tab), "\n</details>\n\n"]
 
     # regression on all 320 M&Ms cases for the ACDC-trained models
-    out += ["### Regression (ACDC-trained models, all 320 M&Ms cases)\n\n",
-            "Purpose: the subgroups overlap (pathology, age and sex are unevenly spread over vendors), so a "
-            "marginal difference in the plot above can be caused by another factor. The regression estimates "
-            "each factor's effect with the others held fixed. OLS per model and structure on case-phase Dice: "
-            "`dice ~ vendor (ref A) + pathology (ref NOR) + age (per decade) + sex (ref F) + phase (ref ED)`, "
-            "standard errors clustered by case. Coefficients are Dice differences [95% CI]. Vendor stays "
-            "confounded with centre (and scanner settings), so the vendor terms are not causal.\n\n"]  # fmt: skip
     a = cohort(d, "M&Ms all").copy()
     a["age_dec"] = a.age / 10
-    coefs = {}
+    coefs, vend = {}, []
     for p in ACDC_TRAINED:
         for s in STRUCTS:
             x = a[(a.proto == p) & (a.structure == s)].dropna(subset=["dice"])
@@ -261,10 +254,28 @@ def section_subgroups(cm: pd.DataFrame) -> str:
             coefs[(p, s)] = [f"{b:+.3f} [{lo:+.3f}, {hi:+.3f}]{st}" for b, lo, hi, st in
                              zip(fit.params, ci[0], ci[1], star, strict=True)]  # fmt: skip
             names = fit.params.index
+            raw = x.groupby(["vendor", "case_id"]).dice.mean().groupby("vendor").mean()
+            for v in ("B", "C", "D"):
+                vend.append({"proto": p, "structure": s, "vendor": v, "raw": raw[v] - raw["A"],
+                             "adj": fit.params[f"C(vendor, Treatment('A'))[T.{v}]"]})  # fmt: skip
+    vend = pd.DataFrame(vend)
+    shift = (vend.adj - vend.raw).abs().max()
+    vt = vend.assign(v=vend.apply(lambda r: f"{r.raw:+.3f} / {r.adj:+.3f}", axis=1)).pivot_table(
+        index="vendor", columns=["proto", "structure"], values="v", aggfunc="first"
+    )
+    vt = vt.reindex(columns=[(p, st) for p in ACDC_TRAINED for st in STRUCTS])
     tab = pd.DataFrame(coefs, index=[n.replace("C(", "").replace(", Treatment('A'))", "").replace(
         ", Treatment('NOR'))", "").replace(", Treatment('F'))", "").replace(", Treatment('ed'))", "")
         for n in names])  # fmt: skip
-    out += [md_table(tab), "\n`*` p < 0.05.\n"]
+    out += ["### Adjusted vendor effects\n\n",
+            "Pathology, age and sex are unevenly spread over vendors, so a regression per model and structure "
+            "(all 320 M&Ms cases; vendor + pathology + age + sex + phase, case-clustered SEs) checks whether they "
+            f"explain the vendor differences. They do not: adjusting moves no vendor effect by more than "
+            f"{shift:.3f} Dice. Vendor stays confounded with centre and scanner settings.\n\n",
+            "Dice difference vs vendor A, raw / adjusted:\n\n", md_table(vt),
+            "\n<details><summary>Full regression table</summary>\n\n",
+            "OLS on case-phase Dice: `dice ~ vendor (ref A) + pathology (ref NOR) + age (per decade) + sex (ref F) "
+            "+ phase (ref ED)`; coefficients [95% CI], `*` p < 0.05.\n\n", md_table(tab), "\n</details>\n"]  # fmt: skip
     return "".join(out)
 
 

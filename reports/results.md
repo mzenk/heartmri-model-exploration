@@ -111,9 +111,21 @@ All labelled M&Ms cases (n = 320; vendors {'A': 95, 'B': 125, 'C': 50, 'D': 50})
 
 </details>
 
-### Regression (ACDC-trained models, all 320 M&Ms cases)
+### Adjusted vendor effects
 
-Purpose: the subgroups overlap (pathology, age and sex are unevenly spread over vendors), so a marginal difference in the plot above can be caused by another factor. The regression estimates each factor's effect with the others held fixed. OLS per model and structure on case-phase Dice: `dice ~ vendor (ref A) + pathology (ref NOR) + age (per decade) + sex (ref F) + phase (ref ED)`, standard errors clustered by case. Coefficients are Dice differences [95% CI]. Vendor stays confounded with centre (and scanner settings), so the vendor terms are not causal.
+Pathology, age and sex are unevenly spread over vendors, so a regression per model and structure (all 320 M&Ms cases; vendor + pathology + age + sex + phase, case-clustered SEs) checks whether they explain the vendor differences. They do not: adjusting moves no vendor effect by more than 0.029 Dice. Vendor stays confounded with centre and scanner settings.
+
+Dice difference vs vendor A, raw / adjusted:
+
+| vendor   | nnU-Net-ACDC · LV   | nnU-Net-ACDC · MYO   | nnU-Net-ACDC · RV   | CineMA-ACDC · LV   | CineMA-ACDC · MYO   | CineMA-ACDC · RV   |
+|:---------|:--------------------|:---------------------|:--------------------|:-------------------|:--------------------|:-------------------|
+| B        | -0.155 / -0.145     | -0.237 / -0.229      | -0.185 / -0.184     | +0.053 / +0.050    | +0.090 / +0.085     | +0.077 / +0.073    |
+| C        | -0.089 / -0.061     | -0.127 / -0.111      | -0.052 / -0.028     | +0.025 / +0.030    | +0.079 / +0.076     | +0.060 / +0.046    |
+| D        | -0.041 / -0.030     | -0.071 / -0.079      | -0.048 / -0.044     | +0.046 / +0.054    | +0.077 / +0.074     | +0.066 / +0.065    |
+
+<details><summary>Full regression table</summary>
+
+OLS on case-phase Dice: `dice ~ vendor (ref A) + pathology (ref NOR) + age (per decade) + sex (ref F) + phase (ref ED)`; coefficients [95% CI], `*` p < 0.05.
 
 |                                 | nnU-Net-ACDC · LV        | nnU-Net-ACDC · MYO       | nnU-Net-ACDC · RV        | CineMA-ACDC · LV         | CineMA-ACDC · MYO        | CineMA-ACDC · RV         |
 |:--------------------------------|:-------------------------|:-------------------------|:-------------------------|:-------------------------|:-------------------------|:-------------------------|
@@ -131,7 +143,7 @@ Purpose: the subgroups overlap (pathology, age and sex are unevenly spread over 
 | phase[T.es]                     | -0.074 [-0.083, -0.066]* | +0.076 [+0.066, +0.086]* | -0.068 [-0.078, -0.059]* | -0.069 [-0.077, -0.062]* | +0.037 [+0.032, +0.042]* | -0.082 [-0.090, -0.073]* |
 | age_dec                         | +0.006 [-0.004, +0.015]  | +0.012 [-0.001, +0.024]  | +0.006 [-0.006, +0.018]  | -0.006 [-0.008, -0.003]* | -0.003 [-0.006, -0.001]* | -0.006 [-0.010, -0.002]* |
 
-`*` p < 0.05.
+</details>
 
 ## 3. Where along the apex-base axis errors happen
 
