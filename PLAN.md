@@ -169,17 +169,25 @@ structure's own GT extent, quarters Q1 apex → Q4 base; test splits):
   on average (≈ 0.10 for 8 mm slices, nothing at 9.6 mm), but the CineMA–nnU-Net gap persists at 9.6 mm
   (MYO 0.72 vs 0.83).
 
+**9. Report tables (steps 1–4, `reports/results.md` from `reports/make_report.py`; primary GT-free protocols):**
+- Subgroups: CineMA-ACDC is lowest on vendor A for all structures (regression on 320 M&Ms cases: B/C/D
+  +0.03–0.09 Dice vs A, all significant); nnU-Net-ACDC has the opposite pattern (B worst, −0.15 to −0.23).
+  Pathology and sex effects are small for CineMA (|β| ≤ 0.04); age −0.003 to −0.006 Dice per decade.
+- Slice position: Q1 (apex) is the worst quarter for every model and structure. On M&Ms the
+  above-base slice gets a prediction in 50% (LV/MYO) and 39% (RV) of case-phases for CineMA-ACDC
+  (stored order: 72–79%), with ~4–6 ml per slice; inside the extent the area error is near 0 except
+  RV Q4 (−1.6 ml, under-segmentation at the base).
+- Clinical (M&Ms test): LVEF bias −0.2% (LoA ±11) for CineMA-ACDC vs +0.7% (±10) nnU-Net; LV mass bias
+  +12 g for both CineMA models vs +3 g for nnU-Net (but nnU-Net LoA twice as wide).
+- Vendor A MYO: over-segmentation dominates (median MYO volume +15%, FP 31% vs FN 22% of GT volume),
+  worst at the apex (Q1 Dice 0.60 vs 0.77–0.81 for B–D). Worst cases show a too-thick, outward epicardial
+  contour. The resampling round trip of the GT has zero median volume bias, so it is not the cause.
+
 ## Next steps
 
-1. **Slice-position figures** for the report: per-slice Dice distributions by bin (Q1–Q4) and
-   beyond-extent prediction rate / volume (below apex, above base), per structure and protocol; per-slice
-   area error (pred − GT) to separate systematic over/under-segmentation from noise.
-2. **Vendor A MYO:** the remaining CineMA-ACDC deficit after the slice-order fix. Look at worst cases
-   (app, error maps) and image appearance.
-3. **Statistics:** per-subgroup bootstrap CIs (case-level resampling); regression on per-case Dice
-   (`dice ~ model × vendor + pathology + age_bin + sex + phase + slice_order`, cluster by case). Pool small
-   pathologies (AHS, IHD, LVNC) into "other / unseen".
-4. **Clinical metrics:** EDV, ESV, EF (LV, RV) and LV mass vs GT, Bland–Altman.
+Steps 1–4 (slice-position figures, vendor A MYO, statistics, clinical metrics) are done: see finding 9
+and `reports/results.md`. Discuss them before continuing.
+
 5. **Failure detection:** encoder-embedding distance to the ACDC distribution (kNN, Mahalanobis), seed
    disagreement, mean entropy; evaluate with Spearman vs Dice, AUROC for Dice < threshold, AURC. Needs ACDC
    **train** embeddings as the reference distribution: not on Kaggle (only ACDC test was exported), but

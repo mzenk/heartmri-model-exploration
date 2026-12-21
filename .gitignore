@@ -10,3 +10,6 @@ outputs_dev/
 kaggle/build/
 outputs_kaggle/
 configs/*.local.yaml
+
+# report figures showing patient images (dataset licences): not redistributed
+reports/figures/cases/

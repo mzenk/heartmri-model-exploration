@@ -15,6 +15,8 @@ dependencies = [
     "plotly",
     "statsmodels",
     "umap-learn",
+    "tabulate>=0.10.0",
+    "matplotlib>=3.10.1",
 ]
 
 [dependency-groups]
@@ -52,3 +54,6 @@ extend-exclude = ["third_party", "kaggle/build"]
 select = ["E", "F", "W", "I", "B", "UP", "RUF"]
 # ×, — and µ are used on purpose in docstrings/comments/labels
 ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"reports/*.py" = ["E501"]  # prose strings in the report generator
