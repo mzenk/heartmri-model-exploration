@@ -64,6 +64,15 @@ Slice-position analyses use `slices.parquet` (apex/base-aware).
 
 ## Findings so far
 
+> **2026-12-21: nnU-Net-ACDC results on M&Ms are invalid until re-run.** nnU-Net v1 bug on the
+> `--save_npz` + `nnUNet_ensemble` path: on images with zero borders (non-zero crop), the ensemble resamples
+> the full-size softmax into the crop box, so predictions are shifted by (lo − hi)/2 and shrunk by the crop
+> fraction. Reproduced with GT as a fake prediction (DSC 1.0 → 0.356 for `mnms/D6E9U8`; observed 0.349).
+> Affected: vendor B 243/250 case-phases (225 shrunk > 5%, 93 shifted ≥ 5 voxels), C/D partly, A negligible
+> (1-voxel border), ACDC not at all. Fixed in `kaggle/build_kernel.py` (patch the per-model `.pkl` before
+> ensembling); needs a Kaggle re-run of both nnU-Net crops. Every nnU-Net-on-M&Ms finding below (vendor B
+> collapse, failure rates, missed MYO, volume biases) must be re-checked.
+
 Dice, seed-averaged. Preliminary: no confidence intervals yet.
 
 **1. In-domain (ACDC test), mean over ED and ES:**

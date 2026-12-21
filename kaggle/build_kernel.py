@@ -140,6 +140,17 @@ print(f"{len(names)} volumes prepared", flush=True)
 tta = "" if int(opts.get("tta", 1)) else "--disable_tta"
 sh(f"nnUNet_predict -i {NN}/in -o {NN}/out_2d -t Task027_ACDC -m 2d --save_npz {tta}")
 sh(f"nnUNet_predict -i {NN}/in -o {NN}/out_3d -t Task027_ACDC -m 3d_fullres --save_npz {tta}")
+# nnU-Net v1 bug: with --save_npz the softmax is saved already pasted back into the full image, but the .pkl
+# still describes the non-zero crop, so nnUNet_ensemble resamples the full image into the crop box (shifts and
+# shrinks the prediction on images with zero borders, e.g. M&Ms vendor B). Mark the npz geometry as uncropped.
+from batchgenerators.utilities.file_and_folder_operations import load_pickle, save_pickle
+for pk in [*(NN / "out_2d").glob("*.pkl"), *(NN / "out_3d").glob("*.pkl")]:
+    if not pk.with_suffix(".npz").exists():  # plans.pkl is copied here too
+        continue
+    props = load_pickle(str(pk))
+    props["crop_bbox"] = None
+    props["size_after_cropping"] = props["original_size_of_raw_data"]
+    save_pickle(props, str(pk))
 pp = sorted((NN / "results").glob("nnUNet/ensembles/Task027_ACDC/*/postprocessing.json"))[0]
 sh(f"nnUNet_ensemble -f {NN}/out_2d {NN}/out_3d -o {NN}/out_ens -pp {pp} --npz")
 
