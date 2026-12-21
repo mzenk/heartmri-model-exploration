@@ -43,8 +43,11 @@ ABLATIONS = {
     "CineMA-ACDC · GT-free · base first": ("cinema_acdc", "iter-bf"),
 }
 COHORTS = ["ACDC test", "M&Ms all"]  # the two rows of every comparison figure
-COLORS = {"CineMA-ACDC": "#257de0", "nnU-Net-ACDC": "#f47230", "CineMA-M&Ms": "#00b894",
-          "CineMA-ACDC, stored order": "#f2a600"}  # fmt: skip
+# nnU-Net blue, CineMA family orange; the stored-order ablation is a dark orange (yellow next to orange fails the
+# normal-vision separation floor, dE 12 < 15; dark orange passes >= 16.8 under protan/deutan/tritan simulation)
+COLORS = {"nnU-Net-ACDC": "#257de0", "CineMA-ACDC": "#f47230", "CineMA-M&Ms": "#00b894",
+          "CineMA-ACDC, stored order": "#a8430f"}  # fmt: skip
+STRUCT_COLORS = {"LV": "#00b894", "MYO": "#f2a600", "RV": "#e84393"}  # contours on images only
 STRUCTS = ["LV", "MYO", "RV"]
 BIN_ORDER = ["below_apex", "Q1", "Q2", "Q3", "Q4", "above_base"]
 RARE = {"AHS", "IHD", "LVNC"}
@@ -109,6 +112,13 @@ def _flat(ix: pd.Index) -> pd.Index:
     return ix
 
 
+def html_table(df: pd.DataFrame) -> str:
+    """Table with a nested (two-level) column header; GitHub renders the colspans."""
+    df = df.copy()
+    df.index = _flat(df.index)
+    return df.to_html(border=0, na_rep="–", escape=True) + "\n"
+
+
 def md_table(df: pd.DataFrame, index: bool = True) -> str:
     df = df.copy()
     df.index, df.columns = _flat(df.index), _flat(df.columns)
@@ -126,21 +136,22 @@ def save(fig, name: str) -> str:
 # ------------------------------------------------------------------------------------------- sections
 def section_overall(cm: pd.DataFrame) -> str:
     out = ["## 1. Overall performance\n",
-           "Mean Dice [95% bootstrap CI over cases], seeds averaged per case. Primary protocols are GT-free: "
-           "nnU-Net on the full image, CineMA with iterative re-centring in base-first slice order.\n"]  # fmt: skip
+           "DSC: mean [95% bootstrap CI over cases]. HD95: median over cases (mm; skewed by failures). "
+           "Primary protocols are GT-free: nnU-Net on the full image, CineMA with iterative re-centring in "
+           "base-first slice order.\n"]  # fmt: skip
     for coh, protos in [("ACDC test", ACDC_TRAINED), ("M&Ms all", ACDC_TRAINED), ("M&Ms test", PRIMARY)]:
         c = cohort(label_protocols(cm, protos), coh)
         r = mean_ci(c, ["proto", "phase", "structure"], "dice")
         r["v"] = r.apply(fmt_ci, axis=1)
         t = r.pivot_table(index=["phase", "proto"], columns="structure", values="v", aggfunc="first")[STRUCTS]
+        h = c.groupby(["phase", "proto", "structure"]).hd95.median().unstack("structure")[STRUCTS]
+        h = h.map(lambda v: f"{v:.1f}")
+        t = pd.concat({"DSC": t, "HD95 (mm)": h}, axis=1)
         t = t.reindex([(ph, p) for ph in ("ed", "es") for p in protos])
         n = c.case_id.nunique()
         note = {"M&Ms all": " — all labelled M&Ms cases, out of distribution for both models",
                 "M&Ms test": " — test split only, with CineMA-M&Ms as the in-domain upper bound"}.get(coh, "")  # fmt: skip
-        out += [f"\n**{coh}** (n = {n} cases){note}\n\n", md_table(t)]
-        h = c.groupby(["proto", "phase", "structure"]).hd95.median().unstack("structure")[STRUCTS].round(1)
-        h = h.reindex([(p, ph) for p in protos for ph in ("ed", "es")])
-        out += ["\nMedian HD95 (mm):\n\n", md_table(h)]
+        out += [f"\n**{coh}** (n = {n} cases){note}\n\n", html_table(t)]
     # ablations
     a = label_protocols(cm, ABLATIONS)
     rows = []
@@ -159,8 +170,8 @@ def section_overall(cm: pd.DataFrame) -> str:
     u = cohort(u.assign(proto="x" + u.proto), "M&Ms test")
     um = u.groupby(["proto", "structure"]).dice.mean().unstack()[STRUCTS].round(3)
     out += ["\n### Ablations\n\n",
-            "Mean Dice over ED and ES (per case, then over cases). `% fail`: share of case-phases with "
-            "Dice < 0.5.\n\n", md_table(t),
+            "Mean DSC over ED and ES (per case, then over cases). `% fail`: share of case-phases with "
+            "DSC < 0.5.\n\n", md_table(t),
             "\nFor comparison, CineMA-M&Ms (trained on both slice orders) is insensitive to the order: M&Ms test "
             f"LV/MYO/RV {'/'.join(f'{v:.3f}' for v in um.loc['xstored'])} in stored order vs "
             f"{'/'.join(f'{v:.3f}' for v in um.loc['xbf'])} base first.\n"]  # fmt: skip
@@ -267,15 +278,32 @@ def section_subgroups(cm: pd.DataFrame) -> str:
     tab = pd.DataFrame(coefs, index=[n.replace("C(", "").replace(", Treatment('A'))", "").replace(
         ", Treatment('NOR'))", "").replace(", Treatment('F'))", "").replace(", Treatment('ed'))", "")
         for n in names])  # fmt: skip
+    ex = vend[(vend.proto == "nnU-Net-ACDC") & (vend.structure == "LV") & (vend.vendor == "B")].iloc[0]
     out += ["### Adjusted vendor effects\n\n",
-            "Pathology, age and sex are unevenly spread over vendors, so a regression per model and structure "
-            "(all 320 M&Ms cases; vendor + pathology + age + sex + phase, case-clustered SEs) checks whether they "
-            f"explain the vendor differences. They do not: adjusting moves no vendor effect by more than "
-            f"{shift:.3f} Dice. Vendor stays confounded with centre and scanner settings.\n\n",
-            "Dice difference vs vendor A, raw / adjusted:\n\n", md_table(vt),
+            "**Question.** The vendor differences above could partly come from the case mix rather than the "
+            "vendor: pathology, age and sex are spread unevenly over vendors (e.g. a vendor with more "
+            "hard-to-segment pathologies would look worse). Does the vendor pattern survive once the case mix "
+            "is taken into account?\n\n"
+            "**Method.** For each model and structure, a linear regression of the DSC of every case-phase "
+            "(320 M&Ms cases × ED/ES) on vendor, pathology, age, sex and phase:\n\n"
+            "`DSC = b0 + b_vendor + b_pathology + b_age × age/10 + b_sex + b_phase + error`\n\n"
+            "Categorical factors are coded relative to a reference level (vendor A, pathology NOR, female, ED), "
+            "so each coefficient is a difference in DSC against that reference *for cases that are otherwise "
+            "the same* (same pathology, age, sex and phase). Confidence intervals use standard errors clustered by "
+            "case, because ED and ES of one case are not independent.\n\n"
+            "**Reading the numbers.** *Raw* is the plain difference of mean DSC (vendor X − vendor A). "
+            "*Adjusted* is the regression coefficient. Example: nnU-Net-ACDC, LV, vendor B: the raw "
+            f"difference is {ex.raw:+.3f}; adjusted it is {ex.adj:+.3f}, i.e. for a case of the same pathology, "
+            f"age and sex, nnU-Net's LV DSC is expected to be {abs(ex.adj):.3f} lower on vendor B than on vendor A. "
+            "If raw and adjusted agree, the case mix does not explain the vendor difference.\n\n"
+            f"**Result.** Adjusting moves no vendor effect by more than {shift:.3f} DSC, so the vendor "
+            "differences are not a case-mix artefact. They can still come from anything else that differs "
+            "between vendors, because vendor = centre here (scanner, protocol, annotators). The model is "
+            "linear and additive, which is an approximation for a bounded score like DSC.\n\n",
+            "DSC difference vs vendor A, raw / adjusted:\n\n", md_table(vt),
             "\n<details><summary>Full regression table</summary>\n\n",
-            "OLS on case-phase Dice: `dice ~ vendor (ref A) + pathology (ref NOR) + age (per decade) + sex (ref F) "
-            "+ phase (ref ED)`; coefficients [95% CI], `*` p < 0.05.\n\n", md_table(tab), "\n</details>\n"]  # fmt: skip
+            "Coefficients [95% CI], `*` p < 0.05. `age_dec`: per decade of age.\n\n",
+            md_table(tab), "\n</details>\n"]  # fmt: skip
     return "".join(out)
 
 
@@ -285,22 +313,35 @@ def error_regions(s: pd.DataFrame) -> pd.DataFrame:
     g = e.groupby(["cohort", "proto", "structure", "bin"], observed=True).err.sum()
     share = (100 * g / g.groupby(["cohort", "proto", "structure"]).transform("sum")).round(1)
     t = share.unstack("bin")[BIN_ORDER]
-    t.columns = ["below apex", "Q1 apex", "Q2", "Q3", "Q4 base", "above base"]
+    t.columns = ["below apex %", "Q1 apex %", "Q2 %", "Q3 %", "Q4 base %", "above base %"]
     per_case = e.groupby(["cohort", "proto", "structure", "seed", "case_id", "phase"], dropna=False).err.sum()
     t["mean FN+FP per case-phase (ml)"] = per_case.groupby(["cohort", "proto", "structure"]).mean().round(1)
     order = [(c, p, st) for c in COHORTS for st in STRUCTS for p in s.proto.unique()]
-    return t.reindex([o for o in order if o in t.index]).add_suffix("")
+    return t.reindex([o for o in order if o in t.index])
+
+
+def boxes(ax, data: list[np.ndarray], pos: np.ndarray, color: str, width: float) -> None:
+    """Box (IQR, median) + whiskers (5th-95th percentile) + mean as a white-ringed dot; no fliers."""
+    bp = ax.boxplot(data, positions=pos, widths=width, whis=(5, 95), showfliers=False, patch_artist=True,
+                    medianprops={"color": "white", "lw": 1.5}, whiskerprops={"color": color, "lw": 1},
+                    capprops={"color": color, "lw": 1}, boxprops={"lw": 0})  # fmt: skip
+    for b in bp["boxes"]:
+        b.set_facecolor(color)
+    ax.plot(
+        pos, [np.nanmean(d) if len(d) else np.nan for d in data], "o", color=TEXT, mec="white", mew=1, ms=4
+    )
 
 
 def section_slices(sl: pd.DataFrame) -> str:
     out = ["## 3. Where along the apex-base axis errors happen\n\n",
            "Per-slice metrics on each structure's own GT extent, split into apex→base quarters Q1–Q4, plus the "
-           "slice directly beyond the GT extent (below apex / above base). Seeds and slices are averaged per "
-           "case, then over cases (95% bootstrap CI over cases).\n"]  # fmt: skip
+           "slices beyond the GT extent (below apex / above base). One value per case and bin: slices of a "
+           "bin averaged within the case-phase, then over phases and CineMA seeds. Boxes: interquartile range "
+           "and median (white line); whiskers: 5th–95th percentile; dot: mean.\n"]  # fmt: skip
     protos = {**ACDC_TRAINED, **STORED}
     s = label_protocols(sl, protos)
     s["cohort"] = np.where(s.dataset == "acdc", "ACDC test", "M&Ms all")
-    regions = error_regions(s)
+    regions = error_regions(s[s.proto.isin(list(ACDC_TRAINED))])
     # adjacent slice beyond the GT extent
     o = s[s.bin.isin(["below_apex", "above_base"])].copy()
     o["dist"] = np.where(o.bin == "above_base", o.p - 1, -o.p)
@@ -310,115 +351,89 @@ def section_slices(sl: pd.DataFrame) -> str:
     ins = s[s.bin.isin(["Q1", "Q2", "Q3", "Q4"])].copy()
     both = pd.concat([ins, o])
     both["err_ml"] = both.pred_ml - both.gt_ml
-    order = ["below_apex", "Q1", "Q2", "Q3", "Q4", "above_base"]
-    xl = ["below\napex", "Q1\napex", "Q2", "Q3", "Q4\nbase", "above\nbase"]
+    both["bin"] = both.bin.astype(str)
+    xl = {"below_apex": "below\napex", "Q1": "Q1\napex", "Q2": "Q2", "Q3": "Q3", "Q4": "Q4\nbase",
+          "above_base": "above\nbase"}  # fmt: skip
+    n_p = len(protos)
     figs = {}
     for metric, ylabel, bins, fname in [
-        ("dice", "per-slice Dice", order[1:5], "slices_dice.png"),
-        ("err_ml", "area error per slice, pred − GT (ml)", order, "slices_area_error.png"),
-        ("pred_any", "share of case-phases with a prediction\non the slice beyond the GT extent", order[::5],
+        ("dice", "per-slice DSC", BIN_ORDER[1:5], "slices_dice.png"),
+        ("err_ml", "area error per slice, pred − GT (ml)", BIN_ORDER, "slices_area_error.png"),
+        ("pred_any", "share of case-phases with a prediction\non the slice beyond the GT extent", BIN_ORDER[::5],
          "slices_beyond_extent.png"),
     ]:  # fmt: skip
         b = both[both.bin.isin(bins)]
         r = mean_ci(b, ["cohort", "proto", "structure", "bin"], metric)
-        fig, axes = plt.subplots(2, 3, figsize=(11, 6), sharex=True, sharey="col")
+        per_case = b.groupby(["cohort", "proto", "structure", "bin", "case_id"], dropna=False)[metric].mean()
+        fig, axes = plt.subplots(2, 3, figsize=(11, 6.4), sharex=True, sharey="col")
         for i, coh in enumerate(COHORTS):
             for j, st in enumerate(STRUCTS):
                 ax = axes[i, j]
                 x = np.arange(len(bins))
+                w = 0.8 / n_p
                 for kp, p in enumerate(protos):
-                    q = (
-                        r[(r.cohort == coh) & (r.proto == p) & (r.structure == st)]
-                        .set_index("bin")
-                        .reindex(bins)
-                    )
-                    if q["mean"].isna().all():
-                        continue
-                    if metric == "pred_any":  # two categories: grouped bars
-                        w = 0.24
-                        xx = x + (kp - (len(protos) - 1) / 2) * (w + 0.02)
-                        ax.bar(xx, q["mean"], w, color=COLORS[p], label=p)
-                        ax.errorbar(
-                            xx,
-                            q["mean"],
-                            yerr=[q["mean"] - q.lo, q.hi - q["mean"]],
-                            fmt="none",
-                            ecolor=TEXT2,
-                            elinewidth=0.8,
-                            capsize=0,
+                    xx = x + (kp - (n_p - 1) / 2) * w
+                    if metric == "pred_any":  # a share per case-phase: bars with bootstrap CIs
+                        q = (
+                            r[(r.cohort == coh) & (r.proto == p) & (r.structure == st)]
+                            .set_index("bin")
+                            .reindex(bins)
                         )
+                        ax.bar(xx, q["mean"], w * 0.92, color=COLORS[p], label=p)
+                        ax.errorbar(xx, q["mean"], yerr=[q["mean"] - q.lo, q.hi - q["mean"]], fmt="none",
+                                    ecolor=TEXT, elinewidth=0.9, capsize=0)  # fmt: skip
                     else:
-                        ax.errorbar(
-                            x,
-                            q["mean"],
-                            yerr=[q["mean"] - q.lo, q.hi - q["mean"]],
-                            color=COLORS[p],
-                            marker="o",
-                            ms=5,
-                            mec="white",
-                            mew=1,
-                            capsize=0,
-                            label=p,
-                        )
+                        data = []
+                        for bb in bins:
+                            key = (coh, p, st, bb)
+                            data.append(per_case.loc[key].dropna().to_numpy() if key in per_case.index else
+                                        np.array([]))  # fmt: skip
+                        boxes(ax, data, xx, COLORS[p], w * 0.85)
+                        ax.plot([], [], "s", color=COLORS[p], ms=7, label=p)
                 if metric == "err_ml":
-                    ax.axhline(0, color=TEXT2, lw=0.8)
-                ax.set_xticks(x, [xl[order.index(bb)] for bb in bins])
+                    ax.axhline(0, color=TEXT2, lw=0.8, zorder=0)
+                ax.set_xticks(x, [xl[bb] for bb in bins])
+                ax.set_xlim(-0.6, len(bins) - 0.4)
                 ax.set_title(f"{coh} · {st}", loc="left", color=TEXT, fontsize=9)
+                ax.grid(axis="x", visible=False)
                 if j == 0:
                     ax.set_ylabel(ylabel)
         h, lab = axes[1, 0].get_legend_handles_labels()
-        fig.legend(h, lab, loc="upper center", ncol=len(protos), bbox_to_anchor=(0.5, 1.03))
+        fig.legend(h, lab, loc="upper center", ncol=n_p, bbox_to_anchor=(0.5, 1.03))
         fig.tight_layout()
         figs[metric] = (save(fig, fname), r)
-    out += [f"\n![Per-slice Dice]({figs['dice'][0]})\n\n",
+    out += [f"\n![Per-slice DSC]({figs['dice'][0]})\n\n",
             "On ACDC, CineMA-ACDC and its stored-order variant coincide (ACDC volumes are not flipped).\n\n",
             f"![Area error]({figs['err_ml'][0]})\n\n",
-            "Outside the GT extent the area error equals the predicted volume (GT is empty there).\n\n",
+            "Beyond the GT extent only the slice adjacent to it is shown; there the area error equals the "
+            "predicted area (GT is empty).\n\n",
             f"![Beyond extent]({figs['pred_any'][0]})\n\n",
             "Share of case-phases where a model predicts > 0.1 ml of the structure on the slice directly beyond "
-            "the GT extent (only case-phases whose stack extends beyond the GT).\n\n",
+            "the GT extent (only case-phases whose stack extends beyond the GT). Error bars: 95% bootstrap CI "
+            "of the share, resampling cases.\n\n",
             "### Where the error volume is\n\n",
-            "Error volume = missed + extra voxels (FN + FP, ml), summed over **all** slices of each region and "
-            "over cases; share of the total per model and structure. Predictions beyond the GT extent count "
-            "fully as errors here (as they do in the case-level Dice).\n\n", md_table(regions)]  # fmt: skip
+            "Error volume = missed + extra voxels (FN + FP, both counted positive, ml), summed over **all** "
+            "slices of each region and over all case-phases. The region columns are **percent of that total** "
+            "per model and structure (rows add up to 100%); the last column is the mean total error volume per "
+            "case-phase in ml. Predictions beyond the GT extent count fully as errors (as they do in the "
+            "case-level DSC).\n\n", md_table(regions)]  # fmt: skip
     for metric, title in [
-        ("dice", "Per-slice Dice"),
-        ("err_ml", "Area error (ml)"),
-        ("pred_any", "Beyond extent"),
+        ("dice", "Per-slice DSC (mean)"),
+        ("err_ml", "Area error (ml, mean)"),
+        ("pred_any", "Beyond extent (share)"),
     ]:
         r = figs[metric][1].copy()
-        r["v"] = r["mean"].round(3).astype(str) + " (n=" + r.n.astype(str) + ")"
+        r["v"] = r.apply(fmt_ci, axis=1) + " (n=" + r.n.astype(str) + ")"
         tab = r.pivot_table(index=["cohort", "structure", "bin"], columns="proto", values="v", aggfunc="first",
                             observed=True)  # fmt: skip
+        tab = tab.reindex(columns=list(protos))
         out += [f"<details><summary>Table: {title}</summary>\n\n", md_table(tab), "\n</details>\n\n"]
     return "".join(out)
 
 
-def section_clinical(cl: pd.DataFrame, sl: pd.DataFrame) -> str:
-    out = ["## 4. Clinical agreement (Bland–Altman)\n\n",
-           "Bias (pred − GT) and 95% limits of agreement; CineMA volumes averaged over seeds, EF from the "
-           "averaged volumes. LV mass = MYO volume at ED × 1.05 g/ml, so its bias is the ED MYO volume "
-           "bias × 1.05.\n\n"]  # fmt: skip
-    d = label_protocols(cl, ACDC_TRAINED)
-    measures = {"LVEDV (ml)": "lv_edv", "LVESV (ml)": "lv_esv", "LVEF (%)": "lv_ef", "RVEDV (ml)": "rv_edv",
-                "RVESV (ml)": "rv_esv", "RVEF (%)": "rv_ef", "LV mass (g)": "lv_mass"}  # fmt: skip
-    rows = []
-    for coh in COHORTS:
-        c = cohort(d, coh)
-        for p in ACDC_TRAINED:
-            q = c[c.proto == p]
-            for mname, col in measures.items():
-                ba = bland_altman(q[f"{col}_pred"], q[f"{col}_gt"])
-                rows.append({"cohort": coh, "proto": p, "measure": mname,
-                             "v": f"{ba['bias']:+.1f} [{ba['loa_lo']:+.1f}, {ba['loa_hi']:+.1f}]"})  # fmt: skip
-    t = pd.DataFrame(rows).pivot_table(
-        index=["cohort", "measure"], columns="proto", values="v", aggfunc="first"
-    )
-    t = t.reindex(columns=list(ACDC_TRAINED), index=[(c, m) for c in COHORTS for m in measures])
-    out += [md_table(t)]
-    c = cohort(d, "M&Ms all")
-    show = {"LVEF (%)": "lv_ef", "RVEF (%)": "rv_ef", "LV mass (g)": "lv_mass"}
-    fig, axes = plt.subplots(3, 2, figsize=(8.5, 9), sharey="row", sharex="row")
+def ba_figure(c: pd.DataFrame, show: dict[str, str], fname: str) -> str:
+    """Bland-Altman grid: one row per measure, one column per ACDC-trained model; shared axes per row."""
+    fig, axes = plt.subplots(len(show), 2, figsize=(8.5, 3 * len(show)), sharey="row", sharex="row")
     for i, (mname, col) in enumerate(show.items()):
         for j, p in enumerate(ACDC_TRAINED):
             ax = axes[i, j]
@@ -439,8 +454,41 @@ def section_clinical(cl: pd.DataFrame, sl: pd.DataFrame) -> str:
                 ax.set_ylabel(f"{mname}\npred − GT")
             ax.set_xlabel(f"mean of pred and GT {mname}")
     fig.tight_layout()
+    return save(fig, fname)
+
+
+def section_clinical(cl: pd.DataFrame, sl: pd.DataFrame) -> str:
+    out = ["## 4. Clinical agreement (Bland–Altman)\n\n",
+           "Bias (pred − GT) and 95% limits of agreement (bias ± 1.96 SD of the differences). CineMA: volumes "
+           "averaged over the 3 seeds per case, EF computed from the averaged volumes. LV mass is the "
+           "myocardial mass at ED, MYO volume × 1.05 g/ml (the usual definition, used for the ACDC "
+           "clinical indices); its bias is therefore the ED MYO volume bias × 1.05.\n\n"]  # fmt: skip
+    d = label_protocols(cl, ACDC_TRAINED)
+    measures = {"LVEDV (ml)": "lv_edv", "LVESV (ml)": "lv_esv", "LVEF (%)": "lv_ef", "RVEDV (ml)": "rv_edv",
+                "RVESV (ml)": "rv_esv", "RVEF (%)": "rv_ef", "LV mass (g)": "lv_mass"}  # fmt: skip
+    rows = []
+    for coh in COHORTS:
+        c = cohort(d, coh)
+        for p in ACDC_TRAINED:
+            q = c[c.proto == p]
+            for mname, col in measures.items():
+                ba = bland_altman(q[f"{col}_pred"], q[f"{col}_gt"])
+                rows.append({"cohort": coh, "proto": p, "measure": mname,
+                             "v": f"{ba['bias']:+.1f} [{ba['loa_lo']:+.1f}, {ba['loa_hi']:+.1f}]"})  # fmt: skip
+    t = pd.DataFrame(rows).pivot_table(
+        index=["cohort", "measure"], columns="proto", values="v", aggfunc="first"
+    )
+    t = t.reindex(columns=list(ACDC_TRAINED), index=[(c, m) for c in COHORTS for m in measures])
+    out += [md_table(t)]
+    c = cohort(d, "M&Ms all")
+    f1 = ba_figure(
+        c, {"LVEF (%)": "lv_ef", "RVEF (%)": "rv_ef", "LV mass (g)": "lv_mass"}, "bland_altman_mnms.png"
+    )
+    f2 = ba_figure(c, {"LVEDV (ml)": "lv_edv", "LVESV (ml)": "lv_esv", "RVEDV (ml)": "rv_edv",
+                       "RVESV (ml)": "rv_esv"}, "bland_altman_volumes_mnms.png")  # fmt: skip
     out += [
-        f"\n![Bland-Altman]({save(fig, 'bland_altman_mnms.png')})\n\n",
+        f"\n![Bland-Altman EF and mass]({f1})\n\n",
+        f"![Bland-Altman volumes]({f2})\n\n",
         f"All labelled M&Ms cases (n = {c.case_id.nunique()}). Solid line: bias; dashed: 95% limits of "
         "agreement.\n\n",
     ]
@@ -448,12 +496,11 @@ def section_clinical(cl: pd.DataFrame, sl: pd.DataFrame) -> str:
     s = label_protocols(sl, ACDC_TRAINED)
     s = s[(s.structure == "MYO") & (s.phase == "ed")]
     s = s.assign(
-        region=np.select(
-            [s.bin == "above_base", s.bin == "below_apex"], ["above base", "below apex"], "inside GT extent"
-        ),
+        region=np.select([s.bin == "above_base", s.bin == "below_apex"], ["above base", "below apex"],
+                         "inside GT extent"),
         dvol=s.pred_ml - s.gt_ml,
         vendor=s.vendor.where(s.dataset == "mnms", "ACDC"),
-    )
+    )  # fmt: skip
     g = s.groupby(["proto", "seed", "case_id", "vendor", "region"], dropna=False).dvol.sum()
     g = g.groupby(["proto", "case_id", "vendor", "region"]).mean().unstack("region").fillna(0) * 1.05
     g["total"] = g.sum(axis=1)
@@ -470,72 +517,99 @@ def section_clinical(cl: pd.DataFrame, sl: pd.DataFrame) -> str:
     return "".join(out)
 
 
+def _dice3d(a: np.ndarray, b: np.ndarray) -> float:
+    n = a.sum() + b.sum()
+    return float(2 * (a & b).sum() / n) if n else float("nan")
+
+
 def section_vendor_a(cm: pd.DataFrame, sl: pd.DataFrame, out_dir: Path) -> str:
-    out = ["## 5. Vendor A myocardium\n\n",
-           "After the slice-order fix, vendor A MYO is the largest remaining gap for CineMA-ACDC. "
-           "Decomposition of the MYO error per vendor (all labelled M&Ms cases): volume bias, and missed (FN) vs "
-           "extra (FP) MYO as a share of the GT MYO volume, summed over slices; extra MYO split into slices "
-           "inside the GT extent and beyond it; seeds averaged.\n\n"]  # fmt: skip
-    s = label_protocols(sl, ACDC_TRAINED)
-    s = s[(s.dataset == "mnms") & (s.structure == "MYO")]
-    s = s.assign(fp=s.pred_ml - s.tp_ml, fn=s.gt_ml - s.tp_ml,
-                 fp_out=np.where(s.bin.isin(["below_apex", "above_base"]), s.pred_ml - s.tp_ml, 0.0))  # fmt: skip
-    agg = s.groupby(["proto", "seed", "case_id", "phase", "vendor"], dropna=False)[
-        ["gt_ml", "pred_ml", "fp", "fn", "fp_out"]
-    ].sum()
-    agg = agg.groupby(["proto", "case_id", "phase", "vendor"]).mean().reset_index()
-    agg["vol bias %"] = 100 * (agg.pred_ml - agg.gt_ml) / agg.gt_ml
-    agg["FN %"] = 100 * agg.fn / agg.gt_ml
-    agg["FP inside %"] = 100 * (agg.fp - agg.fp_out) / agg.gt_ml
-    agg["FP beyond %"] = 100 * agg.fp_out / agg.gt_ml
-    cols = ["vol bias %", "FN %", "FP inside %", "FP beyond %"]
-    t = agg.groupby(["vendor", "proto"])[cols].median().round(1)
-    t = t.reindex([(v, p) for v in sorted(agg.vendor.unique()) for p in ACDC_TRAINED])
-    out += ["Median over case-phases (the medians of the parts need not add up):\n\n", md_table(t)]
-    # per-quarter MYO Dice by vendor (CineMA-ACDC vs nnU-Net)
-    q = s[s.bin.isin(["Q1", "Q2", "Q3", "Q4"])]
-    t2 = (q.groupby(["proto", "vendor", "bin", "case_id"], observed=True).dice.mean()
-          .groupby(["proto", "vendor", "bin"], observed=True).mean().unstack("bin").round(3))  # fmt: skip
-    t2 = t2.reindex([(p, v) for p in ACDC_TRAINED for v in sorted(q.vendor.unique())])
-    out += ["\nMYO per-slice Dice by quarter (apex Q1 → base Q4):\n\n", md_table(t2)]
-    # worst vendor A cases for CineMA-ACDC (all M&Ms vendor A), image panels -> git-ignored folder
+    out = ["## 5. Vendor A: CineMA-ACDC's weakest vendor\n\n",
+           "**Why this section.** After the slice-order fix, CineMA-ACDC is at or above nnU-Net-ACDC on every "
+           "vendor except A, where it is lower on all three structures, while vendor A is nnU-Net's *best* "
+           "vendor. So vendor A is not simply hard data; something about it affects CineMA specifically. "
+           "This section breaks the error on vendor A down into missed and extra tissue and where the extra "
+           "tissue lies.\n\n"]  # fmt: skip
     d = label_protocols(cm, ACDC_TRAINED)
-    w = d[(d.dataset == "mnms") & (d.vendor == "A") & (d.structure == "MYO") & (d.proto == "CineMA-ACDC")]
+    m = cohort(d, "M&Ms all")
+    r = mean_ci(m, ["vendor", "proto", "structure"], "dice")
+    r["v"] = r.apply(fmt_ci, axis=1)
+    t0 = r.pivot_table(index=["vendor", "proto"], columns="structure", values="v", aggfunc="first")[STRUCTS]
+    t0 = t0.reindex([(v, p) for v in sorted(m.vendor.unique()) for p in ACDC_TRAINED])
+    nv = m.drop_duplicates("case_id").groupby("vendor").size()
+    t0.insert(0, "n cases", [nv[v] for v, _ in t0.index])
+    out += ["DSC by vendor (mean over ED and ES [95% CI]), all labelled M&Ms cases:\n\n", md_table(t0)]
+
+    s = label_protocols(sl, ACDC_TRAINED)
+    s = s[s.dataset == "mnms"]
+    beyond = s.bin.isin(["below_apex", "above_base"])
+    s = s.assign(fn=s.gt_ml - s.tp_ml, fp_in=np.where(beyond, 0.0, s.pred_ml - s.tp_ml),
+                 fp_out=np.where(beyond, s.pred_ml - s.tp_ml, 0.0))  # fmt: skip
+    agg = s.groupby(["proto", "seed", "case_id", "phase", "vendor", "structure"], dropna=False)[
+        ["gt_ml", "fn", "fp_in", "fp_out"]
+    ].sum()
+    agg = agg.groupby(["proto", "case_id", "phase", "vendor", "structure"]).mean().reset_index()
+    cols = {"missed (FN)": "fn", "extra inside": "fp_in", "extra beyond": "fp_out"}
+    for k_, c_ in cols.items():
+        agg[k_] = 100 * agg[c_] / agg.gt_ml
+    agg["volume bias"] = agg["extra inside"] + agg["extra beyond"] - agg["missed (FN)"]
+    names = ["volume bias", *cols]
+    t = agg.groupby(["vendor", "proto", "structure"])[names].mean().unstack("structure")
+    t = t.swaplevel(axis=1).reindex(columns=[(st, n) for st in STRUCTS for n in names]).round(1)
+    t = t.reindex([(v, p) for v in sorted(agg.vendor.unique()) for p in ACDC_TRAINED])
+    out += ["\n**Error decomposition** in percent of the GT volume of the structure, mean over case-phases "
+            "(seeds averaged): missed tissue (FN), extra tissue on slices inside the GT extent, extra tissue on "
+            "slices beyond it (below apex / above base). Volume bias = extra inside + extra beyond − missed.\n\n",
+            html_table(t)]  # fmt: skip
+    q = s[s.bin.isin(["Q1", "Q2", "Q3", "Q4"])]
+    t2 = (q.groupby(["structure", "proto", "vendor", "bin", "case_id"], observed=True).dice.mean()
+          .groupby(["structure", "proto", "vendor", "bin"], observed=True).mean().unstack("bin").round(3))  # fmt: skip
+    t2 = t2.reindex([(st, p, v) for st in STRUCTS for p in ACDC_TRAINED for v in sorted(q.vendor.unique())])
+    out += ["\n<details><summary>Per-slice DSC by quarter (apex Q1 → base Q4) and vendor</summary>\n\n",
+            md_table(t2), "\n</details>\n"]  # fmt: skip
+
+    # worst vendor A cases for CineMA-ACDC (mean DSC over structures and phases), image panels -> git-ignored
+    w = m[(m.vendor == "A") & (m.proto == "CineMA-ACDC")]
     worst = w.groupby("case_id").dice.mean().sort_values().head(4)
     idx = index_all().set_index("case_id", drop=False)
-    fig, axes = plt.subplots(len(worst), 4, figsize=(10, 2.6 * len(worst)))
-    for i, (cid, dsc) in enumerate(worst.items()):
+    labels = {"MYO": 2, "RV": 1, "LV": 3}  # drawing order: LV last, its contour shares the inner MYO boundary
+    fig, axes = plt.subplots(len(worst), 4, figsize=(10, 2.7 * len(worst)))
+    for i, cid in enumerate(worst.index):
         row = idx.loc[cid]
         case = load_case(row)
         img = np.transpose(sitk.GetArrayFromImage(case.frame(case.ed_index)))
         gt = np.transpose(sitk.GetArrayFromImage(case.gt["ed"]))
-        zs = np.nonzero((gt == 2).any((0, 1)))[0]
+        zs = np.nonzero((gt > 0).any((0, 1)))[0]
         z = zs[len(zs) // 2]
         pid = row.pid
         preds = {"nnU-Net-ACDC": f"nnunet_acdc/full/mnms/{pid}_ed.nii.gz",
-                 "CineMA-ACDC": f"cinema_acdc_s0/iter-bf/mnms/{pid}_ed.nii.gz"}  # fmt: skip
+                 "CineMA-ACDC (seed 0)": f"cinema_acdc_s0/iter-bf/mnms/{pid}_ed.nii.gz"}  # fmt: skip
         lo, hi = np.percentile(img[..., z], [1, 99.5])
         ys, xs = np.nonzero((gt[..., z] > 0).T)
         pad = 25
         box = (slice(max(ys.min() - pad, 0), ys.max() + pad), slice(max(xs.min() - pad, 0), xs.max() + pad))
-        panels = [("image", None), ("GT", gt[..., z])]
+        panels = [(f"{cid} · {row.pathology}\nimage, ED, mid slice", None), ("GT", gt)]
         for name, rel in preds.items():
-            panels.append((name, np.transpose(sitk.GetArrayFromImage(read_nifti_grid(out_dir / "predictions" / rel,
-                                                                                     np.uint8)))[..., z]))  # fmt: skip
+            lab = np.transpose(
+                sitk.GetArrayFromImage(read_nifti_grid(out_dir / "predictions" / rel, np.uint8))
+            )
+            dsc = "/".join(f"{_dice3d(lab == labels[st], gt == labels[st]):.2f}" for st in STRUCTS)
+            panels.append((f"{name}\nED DSC LV/MYO/RV {dsc}", lab))
         for j, (title, lab) in enumerate(panels):
             ax = axes[i, j]
             ax.imshow(np.clip((img[..., z].T - lo) / (hi - lo), 0, 1)[box], cmap="gray")
             if lab is not None:
-                ax.contour((lab.T == 2)[box], levels=[0.5], colors=["#f2a600"], linewidths=1.2)
-                ax.contour((lab.T == 3)[box], levels=[0.5], colors=["#00b894"], linewidths=0.8)
-            ax.set_title(
-                f"{cid} · MYO Dice {dsc:.2f}" if j == 0 else title, loc="left", fontsize=8, color=TEXT
-            )
+                for st, v in labels.items():
+                    ax.contour(
+                        (lab[..., z].T == v)[box], levels=[0.5], colors=[STRUCT_COLORS[st]], linewidths=1
+                    )
+            ax.set_title(title, loc="left", fontsize=8, color=TEXT)
             ax.axis("off")
     fig.tight_layout()
-    p = save(fig, "cases/vendor_a_worst_myo.png")
-    out += [f"\nWorst vendor A cases for CineMA-ACDC (ED, mid-ventricular slice; MYO contour yellow, LV aqua; "
-            f"seed 0): `reports/{p}` (local only, not committed).\n"]  # fmt: skip
+    p = save(fig, "cases/vendor_a_worst.png")
+    out += [f"\nWorst vendor A cases for CineMA-ACDC (lowest mean DSC over structures and phases): "
+            f"`reports/{p}` (local only, not committed). ED, mid-ventricular slice; contours LV aqua, MYO "
+            "yellow, RV magenta. Panel titles give the 3D ED DSC of the prediction shown (CineMA: seed 0, not "
+            "the seed mean).\n"]  # fmt: skip
     return "".join(out)
 
 
@@ -604,8 +678,13 @@ def main() -> None:
         "# Results: ACDC → M&Ms transfer of CineMA vs nnU-Net\n\n",
         "_Generated by `reports/make_report.py` from `outputs/results/*.parquet`; do not edit by hand. "
         "Context, decisions and caveats: [PLAN.md](../PLAN.md)._\n\n",
-        "Caveats: metrics on the native image grid; CineMA results are means over 3 seeds; vendor and centre "
-        "are confounded in M&Ms (A = centre 1, B = centres 2+3, C = 4, D = 5).\n\n",
+        "Caveats: metrics on the native image grid; vendor and centre are confounded in M&Ms (A = centre 1, "
+        "B = centres 2+3, C = 4, D = 5).\n\n",
+        "**CineMA seeds.** CineMA-ACDC and CineMA-M&Ms come as 3 fine-tuned seeds. Each seed segments every case "
+        "separately; all metrics (DSC, HD95, per-slice values, volumes) are computed per seed and then averaged "
+        "over the seeds per case, so a CineMA number is the expected performance of one model, not of a seed "
+        "ensemble. EF is computed from the seed-averaged volumes. nnU-Net-ACDC is a single (internally "
+        "ensembled) prediction.\n\n",
         section_overall(d["cm"]),
         section_subgroups(d["cm"]),
         section_slices(d["sl"]),
