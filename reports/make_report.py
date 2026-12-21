@@ -3,7 +3,7 @@
   uv run python reports/make_report.py [--out outputs]
 
 Sections: overall + ablations, subgroups (bootstrap CIs, regression), slice position, clinical agreement
-(Bland-Altman), vendor A myocardium. Figures with patient images go to reports/figures/cases/ (git-ignored).
+(Bland-Altman), vendor A myocardium, case lists for the app. Figures with patient images go to reports/figures/cases/ (git-ignored).
 """
 
 from __future__ import annotations
@@ -28,23 +28,25 @@ FIG = HERE / "figures"
 
 # primary protocols (both GT-free) + upper bound; colours fixed per entity (validated categorical palette)
 PRIMARY = {
-    "CineMA-ACDC": ("cinema_acdc", "iter-bf"),
     "nnU-Net-ACDC": ("nnunet_acdc", "full"),
+    "CineMA-ACDC": ("cinema_acdc", "iter-bf"),
     "CineMA-M&Ms": ("cinema_mnms", "iter-bf"),
 }
+# focus: the two ACDC-trained models, compared on all 320 M&Ms cases; CineMA-M&Ms (test split only) where needed
+ACDC_TRAINED = {k: v for k, v in PRIMARY.items() if k != "CineMA-M&Ms"}
 STORED = {"CineMA-ACDC, stored order": ("cinema_acdc", "gt")}
 ABLATIONS = {
+    "nnU-Net-ACDC · full image": ("nnunet_acdc", "full"),
+    "nnU-Net-ACDC · GT crop": ("nnunet_acdc", "gt"),
     "CineMA-ACDC · GT crop · stored order": ("cinema_acdc", "gt"),
     "CineMA-ACDC · GT crop · base first": ("cinema_acdc", "gt-bf"),
     "CineMA-ACDC · GT-free · base first": ("cinema_acdc", "iter-bf"),
-    "nnU-Net-ACDC · full image": ("nnunet_acdc", "full"),
-    "nnU-Net-ACDC · GT crop": ("nnunet_acdc", "gt"),
-    "CineMA-M&Ms · GT crop · stored order": ("cinema_mnms", "gt"),
-    "CineMA-M&Ms · GT-free · base first": ("cinema_mnms", "iter-bf"),
 }
+COHORTS = ["ACDC test", "M&Ms all"]  # the two rows of every comparison figure
 COLORS = {"CineMA-ACDC": "#257de0", "nnU-Net-ACDC": "#f47230", "CineMA-M&Ms": "#00b894",
           "CineMA-ACDC, stored order": "#f2a600"}  # fmt: skip
 STRUCTS = ["LV", "MYO", "RV"]
+BIN_ORDER = ["below_apex", "Q1", "Q2", "Q3", "Q4", "above_base"]
 RARE = {"AHS", "IHD", "LVNC"}
 TEXT, TEXT2, GRID = "#1f1f1f", "#6b6b6b", "#e6e6e6"
 
@@ -125,35 +127,43 @@ def save(fig, name: str) -> str:
 def section_overall(cm: pd.DataFrame) -> str:
     out = ["## 1. Overall performance\n",
            "Mean Dice [95% bootstrap CI over cases], seeds averaged per case. Primary protocols are GT-free: "
-           "CineMA with iterative re-centring in base-first slice order, nnU-Net on the full image. "
-           "CineMA-M&Ms is the in-domain upper bound (M&Ms test only).\n"]  # fmt: skip
-    d = label_protocols(cm, PRIMARY)
-    for coh in ["ACDC test", "M&Ms test", "M&Ms all"]:
-        c = cohort(d, coh)
+           "nnU-Net on the full image, CineMA with iterative re-centring in base-first slice order.\n"]  # fmt: skip
+    for coh, protos in [("ACDC test", ACDC_TRAINED), ("M&Ms all", ACDC_TRAINED), ("M&Ms test", PRIMARY)]:
+        c = cohort(label_protocols(cm, protos), coh)
         r = mean_ci(c, ["proto", "phase", "structure"], "dice")
         r["v"] = r.apply(fmt_ci, axis=1)
         t = r.pivot_table(index=["phase", "proto"], columns="structure", values="v", aggfunc="first")[STRUCTS]
+        t = t.reindex([(ph, p) for ph in ("ed", "es") for p in protos])
         n = c.case_id.nunique()
-        out += [f"\n**{coh}** (n = {n} cases)\n\n", md_table(t)]
+        note = {"M&Ms all": " — all labelled M&Ms cases, out of distribution for both models",
+                "M&Ms test": " — test split only, with CineMA-M&Ms as the in-domain upper bound"}.get(coh, "")  # fmt: skip
+        out += [f"\n**{coh}** (n = {n} cases){note}\n\n", md_table(t)]
         h = c.groupby(["proto", "phase", "structure"]).hd95.median().unstack("structure")[STRUCTS].round(1)
+        h = h.reindex([(p, ph) for p in protos for ph in ("ed", "es")])
         out += ["\nMedian HD95 (mm):\n\n", md_table(h)]
     # ablations
     a = label_protocols(cm, ABLATIONS)
     rows = []
-    for coh in ["ACDC test", "M&Ms test"]:
-        c = cohort(a, coh) if coh != "M&Ms all" else a
+    for coh in COHORTS:
+        c = cohort(a, coh)
         g = c.groupby(["proto", "structure", "case_id"]).dice.mean().groupby(["proto", "structure"]).mean()
         rows.append(g.unstack("structure")[STRUCTS].round(3).add_prefix(f"{coh} · "))
     t = pd.concat(rows, axis=1).reindex(list(ABLATIONS))
-    mn = a[a.dataset == "mnms"]
+    mn = cohort(a, "M&Ms all")
     fail = (
         mn.assign(f=mn.dice < 0.5).groupby(["proto", "structure"]).f.mean().unstack()[STRUCTS] * 100
     ).round(1)
     t = t.join(fail.add_prefix("M&Ms all · % fail · ").reindex(list(ABLATIONS)))
+    # CineMA-M&Ms order sensitivity (one sentence; test split only)
+    u = label_protocols(cm, {"stored": ("cinema_mnms", "gt"), "bf": ("cinema_mnms", "iter-bf")})
+    u = cohort(u.assign(proto="x" + u.proto), "M&Ms test")
+    um = u.groupby(["proto", "structure"]).dice.mean().unstack()[STRUCTS].round(3)
     out += ["\n### Ablations\n\n",
             "Mean Dice over ED and ES (per case, then over cases). `% fail`: share of case-phases with "
-            "Dice < 0.5 on all 320 M&Ms cases (in-distribution for CineMA-M&Ms on train/val).\n\n",
-            md_table(t)]  # fmt: skip
+            "Dice < 0.5.\n\n", md_table(t),
+            "\nFor comparison, CineMA-M&Ms (trained on both slice orders) is insensitive to the order: M&Ms test "
+            f"LV/MYO/RV {'/'.join(f'{v:.3f}' for v in um.loc['xstored'])} in stored order vs "
+            f"{'/'.join(f'{v:.3f}' for v in um.loc['xbf'])} base first.\n"]  # fmt: skip
     return "".join(out)
 
 
@@ -174,8 +184,8 @@ def forest(ax, r: pd.DataFrame, cats: list[tuple[str, str]], protos: list[str]) 
 
 def section_subgroups(cm: pd.DataFrame) -> str:
     out = ["## 2. Subgroups\n"]
-    d = label_protocols(cm, PRIMARY)
-    t = cohort(d, "M&Ms test").copy()
+    d = label_protocols(cm, ACDC_TRAINED)
+    t = cohort(d, "M&Ms all").copy()
     t["age_grp"] = pd.cut(t.age, [0, 45, 60, 120], labels=["<45", "45–59", "≥60"], right=False).astype(str)
     groups = {"Vendor": "vendor", "Pathology": "path_grp", "Sex": "sex", "Age": "age_grp"}
     rs, cats = [], []
@@ -187,7 +197,7 @@ def section_subgroups(cm: pd.DataFrame) -> str:
         cats += [(gname, x) for x in lv]
     r = pd.concat(rs)
     fig, axes = plt.subplots(1, 3, figsize=(11, 0.32 * len(cats) + 1.2), sharey=True)
-    protos = list(PRIMARY)
+    protos = list(ACDC_TRAINED)
     for ax, s in zip(axes, STRUCTS, strict=True):
         forest(ax, r[r.structure == s], cats, protos)
         ax.set_title(s, color=TEXT, loc="left", fontweight="bold")
@@ -213,27 +223,31 @@ def section_subgroups(cm: pd.DataFrame) -> str:
             color=TEXT,
         )
     fig.suptitle("")
-    p = save(fig, "subgroups_mnms_test.png")
+    p = save(fig, "subgroups_mnms.png")
     n = t.drop_duplicates("case_id").groupby("vendor").size().to_dict()
     out += [
         f"\n![Subgroups]({p})\n\n",
-        f"M&Ms test split (n = {t.case_id.nunique()}; vendors {n}), mean Dice over ED and ES with 95% "
-        "bootstrap CIs. Groups are small (vendor A 16 cases, ARV 6, rare pathologies 6): read widths.\n\n",
+        f"All labelled M&Ms cases (n = {t.case_id.nunique()}; vendors {n}), mean Dice over ED and ES with 95% "
+        "bootstrap CIs over cases. Some groups are small (see the table for n): read the CI widths.\n\n",
     ]
     r["v"] = r.apply(fmt_ci, axis=1)
     tab = r.pivot_table(index=["group", "level"], columns=["structure", "proto"], values="v", aggfunc="first")
+    nn = r.drop_duplicates(["group", "level"]).set_index(["group", "level"]).n
+    tab[("n", "cases")] = nn.reindex(tab.index).to_numpy()
     out += ["<details><summary>Table</summary>\n\n", md_table(tab), "\n</details>\n\n"]
 
     # regression on all 320 M&Ms cases for the ACDC-trained models
     out += ["### Regression (ACDC-trained models, all 320 M&Ms cases)\n\n",
-            "OLS per model and structure on case-phase Dice: `dice ~ vendor (ref A) + pathology (ref NOR) "
-            "+ age (per decade) + sex (ref F) + phase (ref ED)`, standard errors clustered by case. "
-            "Coefficients are Dice differences [95% CI]; descriptive, not causal (vendor = centre, and "
-            "pathology is unevenly spread over vendors).\n\n"]  # fmt: skip
+            "Purpose: the subgroups overlap (pathology, age and sex are unevenly spread over vendors), so a "
+            "marginal difference in the plot above can be caused by another factor. The regression estimates "
+            "each factor's effect with the others held fixed. OLS per model and structure on case-phase Dice: "
+            "`dice ~ vendor (ref A) + pathology (ref NOR) + age (per decade) + sex (ref F) + phase (ref ED)`, "
+            "standard errors clustered by case. Coefficients are Dice differences [95% CI]. Vendor stays "
+            "confounded with centre (and scanner settings), so the vendor terms are not causal.\n\n"]  # fmt: skip
     a = cohort(d, "M&Ms all").copy()
     a["age_dec"] = a.age / 10
     coefs = {}
-    for p in ("CineMA-ACDC", "nnU-Net-ACDC"):
+    for p in ACDC_TRAINED:
         for s in STRUCTS:
             x = a[(a.proto == p) & (a.structure == s)].dropna(subset=["dice"])
             f = smf.ols(
@@ -254,15 +268,28 @@ def section_subgroups(cm: pd.DataFrame) -> str:
     return "".join(out)
 
 
+def error_regions(s: pd.DataFrame) -> pd.DataFrame:
+    """Share of total FN+FP volume per apex-base region (all slices), per cohort, protocol, structure."""
+    e = s.assign(err=(s.gt_ml - s.tp_ml) + (s.pred_ml - s.tp_ml))
+    g = e.groupby(["cohort", "proto", "structure", "bin"], observed=True).err.sum()
+    share = (100 * g / g.groupby(["cohort", "proto", "structure"]).transform("sum")).round(1)
+    t = share.unstack("bin")[BIN_ORDER]
+    t.columns = ["below apex", "Q1 apex", "Q2", "Q3", "Q4 base", "above base"]
+    per_case = e.groupby(["cohort", "proto", "structure", "seed", "case_id", "phase"], dropna=False).err.sum()
+    t["mean FN+FP per case-phase (ml)"] = per_case.groupby(["cohort", "proto", "structure"]).mean().round(1)
+    order = [(c, p, st) for c in COHORTS for st in STRUCTS for p in s.proto.unique()]
+    return t.reindex([o for o in order if o in t.index]).add_suffix("")
+
+
 def section_slices(sl: pd.DataFrame) -> str:
     out = ["## 3. Where along the apex-base axis errors happen\n\n",
            "Per-slice metrics on each structure's own GT extent, split into apex→base quarters Q1–Q4, plus the "
            "slice directly beyond the GT extent (below apex / above base). Seeds and slices are averaged per "
            "case, then over cases (95% bootstrap CI over cases).\n"]  # fmt: skip
-    protos = {**PRIMARY, **STORED}
+    protos = {**ACDC_TRAINED, **STORED}
     s = label_protocols(sl, protos)
-    s = s[s.split == "test"]
-    s["cohort"] = np.where(s.dataset == "acdc", "ACDC test", "M&Ms test")
+    s["cohort"] = np.where(s.dataset == "acdc", "ACDC test", "M&Ms all")
+    regions = error_regions(s)
     # adjacent slice beyond the GT extent
     o = s[s.bin.isin(["below_apex", "above_base"])].copy()
     o["dist"] = np.where(o.bin == "above_base", o.p - 1, -o.p)
@@ -283,10 +310,8 @@ def section_slices(sl: pd.DataFrame) -> str:
     ]:  # fmt: skip
         b = both[both.bin.isin(bins)]
         r = mean_ci(b, ["cohort", "proto", "structure", "bin"], metric)
-        fig, axes = plt.subplots(
-            2, 3, figsize=(11, 6), sharex=True, sharey="row" if metric != "dice" else False
-        )
-        for i, coh in enumerate(["ACDC test", "M&Ms test"]):
+        fig, axes = plt.subplots(2, 3, figsize=(11, 6), sharex=True, sharey="col")
+        for i, coh in enumerate(COHORTS):
             for j, st in enumerate(STRUCTS):
                 ax = axes[i, j]
                 x = np.arange(len(bins))
@@ -299,8 +324,8 @@ def section_slices(sl: pd.DataFrame) -> str:
                     if q["mean"].isna().all():
                         continue
                     if metric == "pred_any":  # two categories: grouped bars
-                        w = 0.18
-                        xx = x + (kp - 1.5) * (w + 0.02)
+                        w = 0.24
+                        xx = x + (kp - (len(protos) - 1) / 2) * (w + 0.02)
                         ax.bar(xx, q["mean"], w, color=COLORS[p], label=p)
                         ax.errorbar(
                             xx,
@@ -331,7 +356,7 @@ def section_slices(sl: pd.DataFrame) -> str:
                 if j == 0:
                     ax.set_ylabel(ylabel)
         h, lab = axes[1, 0].get_legend_handles_labels()
-        fig.legend(h, lab, loc="upper center", ncol=4, bbox_to_anchor=(0.5, 1.03))
+        fig.legend(h, lab, loc="upper center", ncol=len(protos), bbox_to_anchor=(0.5, 1.03))
         fig.tight_layout()
         figs[metric] = (save(fig, fname), r)
     out += [f"\n![Per-slice Dice]({figs['dice'][0]})\n\n",
@@ -340,7 +365,11 @@ def section_slices(sl: pd.DataFrame) -> str:
             "Outside the GT extent the area error equals the predicted volume (GT is empty there).\n\n",
             f"![Beyond extent]({figs['pred_any'][0]})\n\n",
             "Share of case-phases where a model predicts > 0.1 ml of the structure on the slice directly beyond "
-            "the GT extent (only case-phases whose stack extends beyond the GT).\n\n"]  # fmt: skip
+            "the GT extent (only case-phases whose stack extends beyond the GT).\n\n",
+            "### Where the error volume is\n\n",
+            "Error volume = missed + extra voxels (FN + FP, ml), summed over **all** slices of each region and "
+            "over cases; share of the total per model and structure. Predictions beyond the GT extent count "
+            "fully as errors here (as they do in the case-level Dice).\n\n", md_table(regions)]  # fmt: skip
     for metric, title in [
         ("dice", "Per-slice Dice"),
         ("err_ml", "Area error (ml)"),
@@ -354,17 +383,18 @@ def section_slices(sl: pd.DataFrame) -> str:
     return "".join(out)
 
 
-def section_clinical(cl: pd.DataFrame) -> str:
+def section_clinical(cl: pd.DataFrame, sl: pd.DataFrame) -> str:
     out = ["## 4. Clinical agreement (Bland–Altman)\n\n",
            "Bias (pred − GT) and 95% limits of agreement; CineMA volumes averaged over seeds, EF from the "
-           "averaged volumes. LV mass = MYO volume at ED × 1.05 g/ml.\n\n"]  # fmt: skip
-    d = label_protocols(cl, PRIMARY)
+           "averaged volumes. LV mass = MYO volume at ED × 1.05 g/ml, so its bias is the ED MYO volume "
+           "bias × 1.05.\n\n"]  # fmt: skip
+    d = label_protocols(cl, ACDC_TRAINED)
     measures = {"LVEDV (ml)": "lv_edv", "LVESV (ml)": "lv_esv", "LVEF (%)": "lv_ef", "RVEDV (ml)": "rv_edv",
                 "RVESV (ml)": "rv_esv", "RVEF (%)": "rv_ef", "LV mass (g)": "lv_mass"}  # fmt: skip
     rows = []
-    for coh in ["ACDC test", "M&Ms test"]:
+    for coh in COHORTS:
         c = cohort(d, coh)
-        for p in PRIMARY:
+        for p in ACDC_TRAINED:
             q = c[c.proto == p]
             for mname, col in measures.items():
                 ba = bland_altman(q[f"{col}_pred"], q[f"{col}_gt"])
@@ -373,19 +403,19 @@ def section_clinical(cl: pd.DataFrame) -> str:
     t = pd.DataFrame(rows).pivot_table(
         index=["cohort", "measure"], columns="proto", values="v", aggfunc="first"
     )
-    t = t.reindex(columns=list(PRIMARY))
+    t = t.reindex(columns=list(ACDC_TRAINED), index=[(c, m) for c in COHORTS for m in measures])
     out += [md_table(t)]
-    c = cohort(d, "M&Ms test")
+    c = cohort(d, "M&Ms all")
     show = {"LVEF (%)": "lv_ef", "RVEF (%)": "rv_ef", "LV mass (g)": "lv_mass"}
-    fig, axes = plt.subplots(3, 3, figsize=(11, 9), sharey="row", sharex="row")
+    fig, axes = plt.subplots(3, 2, figsize=(8.5, 9), sharey="row", sharex="row")
     for i, (mname, col) in enumerate(show.items()):
-        for j, p in enumerate(PRIMARY):
+        for j, p in enumerate(ACDC_TRAINED):
             ax = axes[i, j]
             q = c[c.proto == p]
             mean = (q[f"{col}_pred"] + q[f"{col}_gt"]) / 2
             diff = q[f"{col}_pred"] - q[f"{col}_gt"]
             ba = bland_altman(q[f"{col}_pred"], q[f"{col}_gt"])
-            ax.scatter(mean, diff, s=14, color=COLORS[p], edgecolor="white", linewidth=0.6, alpha=0.85)
+            ax.scatter(mean, diff, s=12, color=COLORS[p], edgecolor="white", linewidth=0.5, alpha=0.8)
             ax.axhline(0, color=TEXT2, lw=0.8)
             ax.axhline(ba["bias"], color=TEXT, lw=1.2)
             for v in (ba["loa_lo"], ba["loa_hi"]):
@@ -399,35 +429,66 @@ def section_clinical(cl: pd.DataFrame) -> str:
             ax.set_xlabel(f"mean of pred and GT {mname}")
     fig.tight_layout()
     out += [
-        f"\n![Bland-Altman]({save(fig, 'bland_altman_mnms_test.png')})\n\n",
-        "M&Ms test split. Solid line: bias; dashed: 95% limits of agreement.\n",
+        f"\n![Bland-Altman]({save(fig, 'bland_altman_mnms.png')})\n\n",
+        f"All labelled M&Ms cases (n = {c.case_id.nunique()}). Solid line: bias; dashed: 95% limits of "
+        "agreement.\n\n",
     ]
+    # LV mass bias decomposed by apex-base region (sums exactly to the mass bias)
+    s = label_protocols(sl, ACDC_TRAINED)
+    s = s[(s.structure == "MYO") & (s.phase == "ed")]
+    s = s.assign(
+        region=np.select(
+            [s.bin == "above_base", s.bin == "below_apex"], ["above base", "below apex"], "inside GT extent"
+        ),
+        dvol=s.pred_ml - s.gt_ml,
+        vendor=s.vendor.where(s.dataset == "mnms", "ACDC"),
+    )
+    g = s.groupby(["proto", "seed", "case_id", "vendor", "region"], dropna=False).dvol.sum()
+    g = g.groupby(["proto", "case_id", "vendor", "region"]).mean().unstack("region").fillna(0) * 1.05
+    g["total"] = g.sum(axis=1)
+    cols = ["inside GT extent", "above base", "below apex", "total"]
+    by_v = g.groupby(["vendor", "proto"]).mean()[cols]
+    allm = g[g.index.get_level_values("vendor") != "ACDC"].groupby("proto").mean()[cols]
+    allm.index = pd.MultiIndex.from_tuples([("M&Ms all", p) for p in allm.index])
+    tab = pd.concat([by_v.loc[["ACDC"]], allm, by_v.drop(index="ACDC")])
+    tab = tab.reindex([(v, p) for v in tab.index.get_level_values(0).unique() for p in ACDC_TRAINED]).round(1)
+    out += ["### LV mass bias by region (g)\n\n",
+            "Mean (pred − GT) mass of the MYO predicted on slices inside the GT extent, above the GT base and "
+            "below the GT apex; the columns add up to the LV mass bias. A small total can hide opposite errors "
+            "(missed myocardium inside, extra above the base).\n\n", md_table(tab)]  # fmt: skip
     return "".join(out)
 
 
 def section_vendor_a(cm: pd.DataFrame, sl: pd.DataFrame, out_dir: Path) -> str:
     out = ["## 5. Vendor A myocardium\n\n",
            "After the slice-order fix, vendor A MYO is the largest remaining gap for CineMA-ACDC. "
-           "Decomposition of the MYO error per vendor (M&Ms test): volume bias, and missed (FN) vs extra (FP) "
-           "MYO as a share of the GT MYO volume, summed over slices; seeds averaged.\n\n"]  # fmt: skip
-    s = label_protocols(sl, PRIMARY)
-    s = s[(s.dataset == "mnms") & (s.split == "test") & (s.structure == "MYO")]
+           "Decomposition of the MYO error per vendor (all labelled M&Ms cases): volume bias, and missed (FN) vs "
+           "extra (FP) MYO as a share of the GT MYO volume, summed over slices; extra MYO split into slices "
+           "inside the GT extent and beyond it; seeds averaged.\n\n"]  # fmt: skip
+    s = label_protocols(sl, ACDC_TRAINED)
+    s = s[(s.dataset == "mnms") & (s.structure == "MYO")]
+    s = s.assign(fp=s.pred_ml - s.tp_ml, fn=s.gt_ml - s.tp_ml,
+                 fp_out=np.where(s.bin.isin(["below_apex", "above_base"]), s.pred_ml - s.tp_ml, 0.0))  # fmt: skip
     agg = s.groupby(["proto", "seed", "case_id", "phase", "vendor"], dropna=False)[
-        ["gt_ml", "pred_ml", "tp_ml"]
+        ["gt_ml", "pred_ml", "fp", "fn", "fp_out"]
     ].sum()
     agg = agg.groupby(["proto", "case_id", "phase", "vendor"]).mean().reset_index()
-    agg["vol_bias_%"] = 100 * (agg.pred_ml - agg.gt_ml) / agg.gt_ml
-    agg["FN_%"] = 100 * (agg.gt_ml - agg.tp_ml) / agg.gt_ml
-    agg["FP_%"] = 100 * (agg.pred_ml - agg.tp_ml) / agg.gt_ml
-    t = agg.groupby(["vendor", "proto"])[["vol_bias_%", "FN_%", "FP_%"]].median().round(1).unstack("proto")
-    out += ["Median over case-phases:\n\n", md_table(t)]
+    agg["vol bias %"] = 100 * (agg.pred_ml - agg.gt_ml) / agg.gt_ml
+    agg["FN %"] = 100 * agg.fn / agg.gt_ml
+    agg["FP inside %"] = 100 * (agg.fp - agg.fp_out) / agg.gt_ml
+    agg["FP beyond %"] = 100 * agg.fp_out / agg.gt_ml
+    cols = ["vol bias %", "FN %", "FP inside %", "FP beyond %"]
+    t = agg.groupby(["vendor", "proto"])[cols].median().round(1)
+    t = t.reindex([(v, p) for v in sorted(agg.vendor.unique()) for p in ACDC_TRAINED])
+    out += ["Median over case-phases (the medians of the parts need not add up):\n\n", md_table(t)]
     # per-quarter MYO Dice by vendor (CineMA-ACDC vs nnU-Net)
     q = s[s.bin.isin(["Q1", "Q2", "Q3", "Q4"])]
     t2 = (q.groupby(["proto", "vendor", "bin", "case_id"], observed=True).dice.mean()
           .groupby(["proto", "vendor", "bin"], observed=True).mean().unstack("bin").round(3))  # fmt: skip
+    t2 = t2.reindex([(p, v) for p in ACDC_TRAINED for v in sorted(q.vendor.unique())])
     out += ["\nMYO per-slice Dice by quarter (apex Q1 → base Q4):\n\n", md_table(t2)]
     # worst vendor A cases for CineMA-ACDC (all M&Ms vendor A), image panels -> git-ignored folder
-    d = label_protocols(cm, PRIMARY)
+    d = label_protocols(cm, ACDC_TRAINED)
     w = d[(d.dataset == "mnms") & (d.vendor == "A") & (d.structure == "MYO") & (d.proto == "CineMA-ACDC")]
     worst = w.groupby("case_id").dice.mean().sort_values().head(4)
     idx = index_all().set_index("case_id", drop=False)
@@ -440,8 +501,8 @@ def section_vendor_a(cm: pd.DataFrame, sl: pd.DataFrame, out_dir: Path) -> str:
         zs = np.nonzero((gt == 2).any((0, 1)))[0]
         z = zs[len(zs) // 2]
         pid = row.pid
-        preds = {"CineMA-ACDC": f"cinema_acdc_s0/iter-bf/mnms/{pid}_ed.nii.gz",
-                 "nnU-Net-ACDC": f"nnunet_acdc/full/mnms/{pid}_ed.nii.gz"}  # fmt: skip
+        preds = {"nnU-Net-ACDC": f"nnunet_acdc/full/mnms/{pid}_ed.nii.gz",
+                 "CineMA-ACDC": f"cinema_acdc_s0/iter-bf/mnms/{pid}_ed.nii.gz"}  # fmt: skip
         lo, hi = np.percentile(img[..., z], [1, 99.5])
         ys, xs = np.nonzero((gt[..., z] > 0).T)
         pad = 25
@@ -467,6 +528,61 @@ def section_vendor_a(cm: pd.DataFrame, sl: pd.DataFrame, out_dir: Path) -> str:
     return "".join(out)
 
 
+def section_cases(cm: pd.DataFrame, cl: pd.DataFrame, sl: pd.DataFrame) -> str:
+    """Case lists to open in the explorer app (type the case id into its searchable "Case" box)."""
+    out = ["## 6. Cases worth a look in the explorer\n\n",
+           "Type the case id into the app's *Case* box. Models in the app: `nnunet_acdc [full]` and "
+           "`cinema_acdc_s0..2 [iter-bf]` (stored order: `[gt]`). Dice values are means over structures and "
+           "phases (CineMA: over seeds). ACDC test and all labelled M&Ms cases.\n\n"]  # fmt: skip
+    k = 6
+    d = label_protocols(cm, {**ACDC_TRAINED, **STORED})
+    dm = d.groupby(["case_id", "proto"]).dice.mean().unstack("proto")
+    per_s = d[d.proto == "CineMA-ACDC"].groupby(["case_id", "structure"]).dice.mean().unstack()
+    meta = (
+        d.drop_duplicates("case_id")
+        .set_index("case_id")[["vendor", "pathology", "phase"]]
+        .drop(columns="phase")
+    )
+    meta["vendor"] = meta.vendor.where(meta.index.str.startswith("mnms"), "ACDC")
+    base = meta.join(dm.rename(columns={"nnU-Net-ACDC": "Dice nnU-Net", "CineMA-ACDC": "Dice CineMA",
+                                        "CineMA-ACDC, stored order": "Dice CineMA stored"}))  # fmt: skip
+    base["Δ CineMA − nnU-Net"] = base["Dice CineMA"] - base["Dice nnU-Net"]
+    # MYO+LV+RV volume predicted above the GT base at ED, CineMA-ACDC
+    s = label_protocols(sl, {"CineMA-ACDC": ACDC_TRAINED["CineMA-ACDC"]})
+    above = (s[(s.bin == "above_base")].groupby(["seed", "case_id"]).pred_ml.sum()
+             .groupby("case_id").mean())  # fmt: skip
+    c = label_protocols(cl, ACDC_TRAINED)
+    mass = c.assign(e=c.lv_mass_pred - c.lv_mass_gt).pivot_table(index="case_id", columns="proto", values="e")
+    lists = [
+        ("CineMA-ACDC much better than nnU-Net", base.sort_values("Δ CineMA − nnU-Net", ascending=False), None),
+        ("nnU-Net much better than CineMA-ACDC", base.sort_values("Δ CineMA − nnU-Net"), None),
+        ("Worst cases for CineMA-ACDC", base.sort_values("Dice CineMA"), None),
+        ("Largest slice-order effect (CineMA-ACDC base first vs stored order)",
+         base.assign(**{"Δ order": base["Dice CineMA"] - base["Dice CineMA stored"]}).sort_values(
+             "Δ order", ascending=False), "Δ order"),
+        ("Worst MYO for CineMA-ACDC on vendor A",
+         base[base.vendor == "A"].join(per_s.MYO.rename("MYO Dice CineMA")).sort_values("MYO Dice CineMA"),
+         "MYO Dice CineMA"),
+        ("Most tissue predicted above the GT base (CineMA-ACDC, all structures, ED+ES, ml)",
+         base.join(above.rename("ml above base")).sort_values("ml above base", ascending=False), "ml above base"),
+        ("Largest LV mass overestimate, CineMA-ACDC (g)",
+         base.join(mass["CineMA-ACDC"].rename("mass err CineMA")).sort_values("mass err CineMA", ascending=False),
+         "mass err CineMA"),
+        ("Largest LV mass underestimate, nnU-Net (g)",
+         base.join(mass["nnU-Net-ACDC"].rename("mass err nnU-Net")).sort_values("mass err nnU-Net"),
+         "mass err nnU-Net"),
+    ]  # fmt: skip
+    cols = ["vendor", "pathology", "Dice nnU-Net", "Dice CineMA"]
+    for title, t, extra in lists:
+        t = t.head(k)[cols + ([extra] if extra else ["Δ CineMA − nnU-Net"])]
+        out += [f"**{title}**\n\n", md_table(t.round(3)), "\n"]
+    out += ["**Subgroups to browse** (app sidebar filters): vendor B with `nnunet_acdc [full]` (its weakest "
+            "vendor); vendor A, structure MYO, with `cinema_acdc [iter-bf]`; vendors A/B in stored order "
+            "(`cinema_acdc [gt]` vs `[iter-bf]`; mostly apex-first stacks), sorted by RV Dice at ES; "
+            "ARV (CineMA's lowest MYO pathology).\n"]  # fmt: skip
+    return "".join(out)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="outputs")
@@ -482,8 +598,9 @@ def main() -> None:
         section_overall(d["cm"]),
         section_subgroups(d["cm"]),
         section_slices(d["sl"]),
-        section_clinical(d["cl"]),
+        section_clinical(d["cl"], d["sl"]),
         section_vendor_a(d["cm"], d["sl"], out),
+        section_cases(d["cm"], d["cl"], d["sl"]),
     ]  # fmt: skip
     (HERE / "results.md").write_text("\n".join(parts))
     print(f"wrote {HERE / 'results.md'}")

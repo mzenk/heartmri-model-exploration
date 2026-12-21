@@ -169,19 +169,22 @@ structure's own GT extent, quarters Q1 apex → Q4 base; test splits):
   on average (≈ 0.10 for 8 mm slices, nothing at 9.6 mm), but the CineMA–nnU-Net gap persists at 9.6 mm
   (MYO 0.72 vs 0.83).
 
-**9. Report tables (steps 1–4, `reports/results.md` from `reports/make_report.py`; primary GT-free protocols):**
-- Subgroups: CineMA-ACDC is lowest on vendor A for all structures (regression on 320 M&Ms cases: B/C/D
-  +0.03–0.09 Dice vs A, all significant); nnU-Net-ACDC has the opposite pattern (B worst, −0.15 to −0.23).
-  Pathology and sex effects are small for CineMA (|β| ≤ 0.04); age −0.003 to −0.006 Dice per decade.
-- Slice position: Q1 (apex) is the worst quarter for every model and structure. On M&Ms the
-  above-base slice gets a prediction in 50% (LV/MYO) and 39% (RV) of case-phases for CineMA-ACDC
-  (stored order: 72–79%), with ~4–6 ml per slice; inside the extent the area error is near 0 except
-  RV Q4 (−1.6 ml, under-segmentation at the base).
-- Clinical (M&Ms test): LVEF bias −0.2% (LoA ±11) for CineMA-ACDC vs +0.7% (±10) nnU-Net; LV mass bias
-  +12 g for both CineMA models vs +3 g for nnU-Net (but nnU-Net LoA twice as wide).
-- Vendor A MYO: over-segmentation dominates (median MYO volume +15%, FP 31% vs FN 22% of GT volume),
-  worst at the apex (Q1 Dice 0.60 vs 0.77–0.81 for B–D). Worst cases show a too-thick, outward epicardial
-  contour. The resampling round trip of the GT has zero median volume bias, so it is not the cause.
+**9. Report tables (steps 1–4, `reports/results.md` from `reports/make_report.py`).** Focus on the two
+ACDC-trained models (nnU-Net `full`, CineMA `iter-bf`) on ACDC test and all 320 M&Ms cases; CineMA-M&Ms only
+in the M&Ms-test overall table.
+- Subgroups: CineMA-ACDC is lowest on vendor A for all structures (adjusted B/C/D +0.03–0.09 Dice vs A);
+  nnU-Net-ACDC shows the opposite pattern (B worst, −0.15 to −0.23). Pathology and sex effects are small for
+  CineMA; age −0.003 to −0.006 Dice per decade.
+- Slice position: Q1 (apex) has the lowest per-slice Dice, but the **basal end holds most of the error
+  volume**: Q4 + above-base = 30–47% (ACDC) and 37–56% (M&Ms, CineMA-ACDC) of all FN+FP. On M&Ms 30% (LV)
+  and 20% (RV) of CineMA-ACDC's error volume lies above the GT base vs 12% and 6% for nnU-Net.
+- LV mass = 1.05 × ED MYO volume. Bias on M&Ms: CineMA-ACDC +8.1 g = +2.4 inside the GT extent + 5.1 above
+  the base; nnU-Net −3.9 g = −7.1 inside (missed MYO, mainly vendors A/B) + 2.9 above. nnU-Net's small mean
+  bias is a cancellation, vendor-dependent from −12 (A) to +16 g (D). On ACDC both are small (+2–3 g).
+- Vendor A MYO (CineMA-ACDC): median FP inside the extent 22% and beyond 7% of GT volume (nnU-Net 14%,
+  0.6%). Several vendor A stacks extend far above the base and CineMA labels atrial/outflow tissue as
+  ventricle (up to ~250 ml summed over structures and phases, e.g. D1J5P6, B0I2Z0, G9N5V9). The GT
+  resampling round trip has zero median volume bias, so it is not the cause.
 
 ## Next steps
 
