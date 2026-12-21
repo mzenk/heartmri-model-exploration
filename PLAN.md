@@ -2,7 +2,7 @@
 
 Living document: goals, decisions (with reasons), what is done, findings so far, next steps.
 Deferred ideas live in [BACKLOG.md](BACKLOG.md); setup and layout in [README.md](README.md).
-Last updated: 2026-12-14.
+Last updated: 2026-12-21.
 
 ## Goal
 
@@ -51,17 +51,17 @@ Labels use the CineMA/ACDC convention RV=1, MYO=2, LV=3 (M&Ms is relabelled at l
 - Repo, data loaders, preprocessing, metrics (Dice, HD95, slice-position Dice, volumes, EF, LV mass), tests,
   pre-commit (ruff).
 - Kaggle pipeline (`kaggle/build_kernel.py`), compact export (`scripts/export_edes.py`).
-- Inference, all 50 ACDC test + 320 M&Ms cases at ED and ES:
-  - CineMA-ACDC and CineMA-M&Ms, 3 seeds each, GT crop, stored slice order (tag `gt`).
-  - nnU-Net-ACDC, full image (tag `full`).
-- Evaluation → `outputs/results/{metrics,clinical}.parquet` (per-model cache, `python -m hmx.eval.evaluate`).
+- Inference, all 50 ACDC test + 320 M&Ms cases at ED and ES (model[crop tag]):
+  - CineMA-ACDC and CineMA-M&Ms, 3 seeds each: GT crop in stored slice order (`gt`); GT crop and GT-free
+    crop in base-first order (`gt-bf`, `iter-bf`; Kaggle commit 7c521aa).
+  - nnU-Net-ACDC: full image (`full`) and CineMA's 192 mm GT-centred window, pasted back (`gt`).
+- Evaluation → `outputs/results/{metrics,clinical}.parquet` (`python -m hmx.eval.evaluate`, ~3 min for all
+  models after the HD95 speed-up) and per-slice metrics → `outputs/results/slices.parquet`
+  (`python -m hmx.eval.slices`, ~1.5 min). Both cache per model and crop.
 - App: filters, ranking by model/structure/phase/metric, mouse-wheel slice browsing, error maps, overlays.
 
-**Running** (Kaggle, commit 7c521aa)
-- `cinema-inference-bf`: all 6 CineMA model-seeds in base-first slice order (`--orient header`), GT crop
-  and GT-free `iter` crop (tags `gt-bf`, `iter-bf`).
-- `nnunet-inference-gtcrop`: nnU-Net on CineMA's 192 mm GT-centred window, pasted back into the full image
-  (tag `gt`).
+Note: the `dice_end_lo/mid/hi` columns in `metrics.parquet` split the GT slices in *storage* order, so they
+mix apex and base across cases. Use `slices.parquet` for anything position-related.
 
 ## Findings so far
 
@@ -116,8 +116,51 @@ nnU-Net is slightly better in-domain even though CineMA gets the GT-centred crop
 - The stored order can be read GT-free from the NIfTI affine (long axis points left/anterior/inferior); it
   matches the GT-derived order in 320/320 labelled M&Ms cases. ACDC headers carry no orientation, so ACDC
   is kept as stored. Implemented as `--orient header` (`src/hmx/data/orientation.py`).
-- Open question: vendor B is almost entirely apex first, yet CineMA-ACDC does relatively well there, so
-  slice order does not explain everything.
+- Full re-run in base-first order (`gt-bf`) confirms it on all vendors, including vendor B, whose
+  apparently decent score had hidden the same deficit. M&Ms test, mean over ED and ES, stored → base first:
+
+  | Vendor | LV | MYO | RV |
+  |---|---|---|---|
+  | A | 0.83 → 0.87 | 0.68 → 0.73 | 0.73 → 0.83 |
+  | B | 0.84 → 0.90 | 0.82 → 0.85 | 0.77 → 0.87 |
+  | C | 0.83 → 0.88 | 0.81 → 0.83 | 0.80 → 0.86 |
+  | D | 0.87 → 0.90 | 0.81 → 0.83 | 0.79 → 0.87 |
+
+  By phase, RV goes from 0.82 to 0.90 (ED) and 0.74 to 0.83 (ES); LV at ES from 0.80 to 0.86. CineMA-ACDC
+  then comes within 0.01–0.03 of the in-domain CineMA-M&Ms upper bound, and no structure fails (Dice < 0.5)
+  in more than 1% of case-phases. ACDC (not flipped) and CineMA-M&Ms (trained on both orders) are unchanged.
+- What remains: vendor A MYO (CineMA-ACDC 0.73 vs nnU-Net 0.80 and CineMA-M&Ms 0.80).
+
+**6. CineMA's GT-centred crop makes no practical difference.** The GT-free iterative crop (`iter-bf`)
+matches the GT crop (`gt-bf`) to within 0.001 Dice for every model, vendor and structure. Its centres differ
+from the GT ones by a median of 1.3 mm (max 6.8 mm), negligible against a 192 mm window. The label leakage
+is a protocol flaw worth reporting, but it does not inflate CineMA's results.
+
+**7. nnU-Net on CineMA's crop (`nnunet_acdc[gt]`): field of view matters, both ways.**
+- It removes nnU-Net's vendor B failures (MYO Dice < 0.5 in 35% → 4% of case-phases; LV 0.73 → 0.90), so
+  those came from structures outside the heart region in the wide field of view.
+- But it hurts elsewhere: vendor A MYO 0.80 → 0.65 (21% failures), ACDC test MYO 0.91 → 0.84. nnU-Net was
+  trained on full images, and a crop changes its input (field of view, per-image intensity normalisation),
+  so this is not a clean like-for-like comparison either. Fair comparison: CineMA `iter-bf` vs nnU-Net
+  `full`, both GT-free.
+
+**8. Where along the apex-base axis errors happen** (`slices.parquet`, per-slice Dice within each
+structure's own GT extent, quarters Q1 apex → Q4 base; test splits):
+- The apical quarter is the weakest for every model and structure; RV Q1 is the worst bin overall (ACDC:
+  0.64–0.80, M&Ms: 0.59–0.74 for the GT-free / base-first protocols).
+- The slice-order prior hits the apex hardest: CineMA-ACDC M&Ms RV Q1 0.48 (stored) → 0.74 (base first),
+  LV Q1 0.74 → 0.82; mid-ventricular quarters change by ≤ 0.06.
+- nnU-Net (full) on M&Ms is lower in *all* quarters (MYO 0.63–0.71), consistent with failures that are not
+  position-specific.
+- Beyond the GT extent, over-extension at the **base** dominates: on the slice just above the GT base,
+  models predict LV/MYO in 31–62% of M&Ms case-phases (CineMA-ACDC `gt-bf` 51%, ~6 ml; CineMA-M&Ms 31%,
+  ~3 ml), RV in 19–40% (stored-order CineMA-ACDC: 72%, ~9.5 ml). Below the apex: 12–29%, < 1 ml.
+- Even in-domain on ACDC, 34–42% of case-phases have LV/MYO predicted above the GT base: the basal cut-off
+  is ambiguous. Models also over-extend beyond the *other* dataset's base in both directions (CineMA-M&Ms on
+  ACDC: 51–58%), so this looks like a protocol/appearance mismatch at the base, not one dataset annotating
+  "more basal" than the other.
+- Some M&Ms annotations stop the RV several slices below the LV base (e.g. D3O9U9, L1Q9V8), which is the
+  RV ambiguity at the base in the labels themselves.
 
 **5. Ruled out as causes of the vendor A deficit:**
 - Field of view, in-plane spacing, slice thickness, slice count: no meaningful correlation with Dice within
@@ -129,10 +172,11 @@ nnU-Net is slightly better in-domain even though CineMA gets the GT-centred crop
 
 ## Next steps
 
-1. **Evaluate the running jobs** and compare four protocols: CineMA stored order vs base first; CineMA GT
-   crop vs `iter` crop; nnU-Net full image vs GT crop. Questions: how much of the vendor A gap does the
-   slice-order fix close? How much of CineMA's advantage on vendors B–D is the GT crop?
-2. **Vendor B:** why does CineMA cope with apex-first Philips data? Check the base-first results there.
+1. **Slice-position figures** for the report: per-slice Dice distributions by bin (Q1–Q4) and
+   beyond-extent prediction rate / volume (below apex, above base), per structure and protocol; per-slice
+   area error (pred − GT) to separate systematic over/under-segmentation from noise.
+2. **Vendor A MYO:** the remaining CineMA-ACDC deficit after the slice-order fix. Look at worst cases
+   (app, error maps) and image appearance.
 3. **Statistics:** per-subgroup bootstrap CIs (case-level resampling); regression on per-case Dice
    (`dice ~ model × vendor + pathology + age_bin + sex + phase + slice_order`, cluster by case). Pool small
    pathologies (AHS, IHD, LVNC) into "other / unseen".
@@ -143,3 +187,5 @@ nnU-Net is slightly better in-domain even though CineMA gets the GT-centred crop
    100 cases × 2 frames run locally on CPU in ~20 min per seed.
 6. **Features:** UMAP of embeddings coloured by vendor/pathology; linear probe for vendor.
 7. **Report** in `reports/`, stating the GT-crop protocol and the slice-order sensitivity prominently.
+   Primary comparison: CineMA `iter-bf` vs nnU-Net `full` (both GT-free), CineMA-M&Ms `iter-bf` as upper
+   bound; the other protocols as ablations.
